@@ -13,6 +13,8 @@ ios
 coverage
 *.keystore
 *.jks
+*.pem
+keystore.properties
 
 # Playwright
 test-results

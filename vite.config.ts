@@ -56,5 +56,6 @@ export default defineConfig(({ mode }) => ({
   test: {
     environment: 'node',
     include: ['src/**/*.{test,spec}.ts'],
+    env: { TZ: 'America/Argentina/Buenos_Aires' }, // en GitHub la hora es UTC y las pruebas de "hora local" no probaban nada
   },
 }));

@@ -27,9 +27,10 @@ if [ -n "$ANT" ] && git diff --name-only "$ANT" HEAD | grep -q '^supabase/migrac
   read -r -p "Hay migraciones nuevas desde $ANT. ¿Ya están aplicadas en producción? (s/N) " R
   [ "$R" = "s" ] || falla "primero aplicá la migración en producción"
 fi
-if [ -n "$ANT" ] && git diff "$ANT" HEAD -- package.json capacitor.config.ts | grep -qE '^[+-].*"@(capacitor|capgo)/|^[+-].*(plugins|server)'; then
+if [ -n "$ANT" ] && { ! git diff --quiet "$ANT" HEAD -- capacitor.config.ts || git diff "$ANT" HEAD -- package.json | grep -qE '^[+-].*"@(capacitor|capgo)/'; }; then
   [ "$MIN" = "$V" ] || falla "cambió algo nativo (Capacitor/plugins): poné \"apkMinimo\": \"$V\" en package.json"
 fi
+[ -f android/app/google-services.json ] || falla "falta android/app/google-services.json: saldría sin los avisos de vencimiento"
 npx tsc --noEmit -p . && npm test --silent
 
 npm run build
