@@ -20,6 +20,15 @@ export function parseMonto(texto: string): number {
   return /^-?\d+(\.\d+)?$/.test(t) ? Number(t) : NaN;
 }
 
+/** Más que esto no es una cantidad ni un precio de almacén: es un código de barras que el lector físico escribió en el campo. */
+export const MAX_UNIDADES = 99_999;
+export const MAX_PLATA = 99_999_999;
+/** Unidades enteras como las escribe la gente ("1.200" = mil doscientas; antes se leía 1). NaN si no es un número entero. */
+export function leerUnidades(texto: string): number {
+  const n = parseMonto(texto);
+  return Number.isInteger(n) ? n : NaN;
+}
+
 /** La plata, igual en toda la app: "$1.000", "$999,50", "-$200". Antes Mercadería redondeaba y Vender no,
  *  y el mismo precio se veía distinto en cada pantalla. */
 // Formateadores fijos: toLocaleString con opciones arma uno nuevo en cada llamada, y la plata se dibuja en cada fila.

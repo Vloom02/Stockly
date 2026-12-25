@@ -8,6 +8,7 @@ import { Capacitor } from '@capacitor/core';
 import { fetchConLimite } from './supabase';
 
 const REPO = 'Vloom02/Stockly';
+const ULTIMA = `https://api.github.com/repos/${REPO}/releases/latest`;
 // Desde el APK 1.2.12 la app trae la llave pública (capacitor.config.ts) y Capgo solo instala versiones firmadas: un
 // release cambiado en GitHub no llega a esas tablets. Las de antes siguen con el zip común y su sha256.
 export const FIRMA_DESDE = '1.2.12';
@@ -60,7 +61,7 @@ let consulta: Promise<Actualizacion | null> | null = null;
 /** Mira el último release. Si hay parte web nueva, la deja bajada (se aplica con aplicarPendiente). */
 async function revisar(): Promise<Resultado> {
   // Con tope: con señal floja "Buscar actualización" quedaba girando sin fin.
-  const r = await fetchConLimite(15_000)(`https://api.github.com/repos/${REPO}/releases/latest`);
+  const r = await fetchConLimite(15_000)(ULTIMA);
   if (!r.ok) throw new Error(`GitHub respondió ${r.status}`);
   const rel: Release = await r.json();
   const { CapacitorUpdater } = await import('@capgo/capacitor-updater');
@@ -128,6 +129,9 @@ export async function aplicarPendiente(): Promise<boolean> {
     const { CapacitorUpdater } = await import('@capgo/capacitor-updater');
     const sig = versionParaAplicar((await CapacitorUpdater.list()).bundles, __APP_VERSION__);
     if (!sig || fallidas().includes(sig.version)) return false;
+    // Se bajó y después se despublicó: no se aplica. Con tope corto; sin internet se aplica igual, como siempre.
+    const rel: Release | null = await fetchConLimite(2500)(ULTIMA).then(r => r.ok ? r.json() : null).catch(() => null);
+    if (rel?.tag_name && esMasNueva(sig.version, rel.tag_name)) return false;
     try { localStorage.setItem(KEY_INTENTO, sig.version); } catch { /* */ }
     await CapacitorUpdater.set({ id: sig.id });
     return true;

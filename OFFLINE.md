@@ -21,8 +21,9 @@ Stockly es **offline-first**: funciona perfecto sin internet y sincroniza solo c
    - "X cambios por subir · tocá para sincronizar" → podés forzar la sync
 
 ## Conflictos
-- **Datos editados** (producto, lote): gana el último que escribió (last-write-wins).
-- **Movimientos** (ventas, retiros): nunca entran en conflicto porque son eventos que se suman, no se pisan.
+- **Datos editados** (nombre, precio, vencimiento): gana el último que escribió (last-write-wins).
+- **Cantidades** (ventas, retiros, conteos): viajan como diferencia (+/−) y el servidor las suma de a una; dos equipos vendiendo lo mismo sin internet no se pisan.
+- Cada operación lleva su propio id: si se corta la respuesta y se manda otra vez, el servidor no la cuenta dos veces.
 - Como los lotes son **por sucursal**, en la práctica los conflictos son rarísimos.
 
 ## Probar el modo offline

@@ -1,4 +1,4 @@
-import React, { ReactNode, useState } from 'react';
+import React, { ReactNode, useId } from 'react';
 
 // ─── Button ───────────────────────────────────────────────────────────────────
 type BtnVariant = 'primary'|'secondary'|'ghost'|'danger'|'success';
@@ -103,10 +103,12 @@ export const Input: React.FC<InputProps> = ({
   label, hint, error, value, onChange, placeholder, type='text',
   maxLength, disabled, autoFocus, mono, inputMode, style, onEnter,
 }) => {
+  const id = useId();
   return (
     <div style={{ display:'flex', flexDirection:'column', gap: 4, marginBottom: 12 }}>
-      {label && <label style={{ fontSize:15, fontWeight:600, color:'var(--text-2)' }}>{label}</label>}
+      {label && <label htmlFor={id} style={{ fontSize:15, fontWeight:600, color:'var(--text-2)' }}>{label}</label>}
       <input
+        id={id} aria-invalid={error ? true : undefined}
         type={type} value={value} onChange={e => onChange(e.target.value)}
         placeholder={placeholder} maxLength={maxLength} disabled={disabled} autoFocus={autoFocus}
         inputMode={inputMode}
@@ -127,27 +129,6 @@ export const Input: React.FC<InputProps> = ({
     </div>
   );
 };
-
-// ─── Select ───────────────────────────────────────────────────────────────────
-interface SelectProps {
-  label?: string;
-  value: string;
-  onChange: (v: string) => void;
-  options: { value: string; label: string }[];
-  placeholder?: string;
-  style?: React.CSSProperties;
-}
-
-export const Select: React.FC<SelectProps> = ({ label, value, onChange, options, placeholder, style }) => (
-  <div style={{ marginBottom: 12 }}>
-    {label && <label style={{ display:'block', fontSize:15, fontWeight:500, color:'var(--text-2)', marginBottom:4 }}>{label}</label>}
-    <select className="campo" value={value} onChange={e => onChange(e.target.value)}
-      style={{ width:'100%', padding:'12px 14px', fontSize:17, fontWeight:600, minHeight:52, fontFamily:'var(--font-sans)', color: value ? 'var(--text)' : 'var(--text-3)', borderRadius:'var(--radius)', outline:'none', ...style }}>
-      {placeholder && <option value="">{placeholder}</option>}
-      {options.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
-    </select>
-  </div>
-);
 
 // ─── Badge ────────────────────────────────────────────────────────────────────
 type BadgeColor = 'green'|'yellow'|'red'|'blue'|'purple'|'gray';
@@ -191,23 +172,12 @@ export const Skeleton: React.FC<{ width?: string|number; height?: number; radius
   <div style={{ width, height, borderRadius:radius, background:'var(--surface-3)', animation:'shimmer 1.4s ease infinite', ...style }} />
 );
 
-export const SkeletonCard: React.FC = () => (
-  <div style={{ background:'var(--surface)', boxShadow:'var(--shadow-sm)', borderRadius:'var(--radius-lg)', padding:14, marginBottom:7 }}>
-    <div style={{ display:'flex', gap:10, alignItems:'flex-start' }}>
-      <div style={{ flex:1 }}>
-        <Skeleton width="60%" height={16} style={{ marginBottom:8 }} />
-        <Skeleton width="40%" height={12} />
-      </div>
-      <Skeleton width={36} height={36} radius="var(--radius)" />
-    </div>
-  </div>
-);
-
 // ─── SyncBanner ───────────────────────────────────────────────────────────────
 export const SyncBanner: React.FC<{ queueLen: number; isOnline: boolean; bloqueados?: number; onReintentar?: () => void }> = ({ queueLen, isOnline, bloqueados = 0, onReintentar }) => {
   if (isOnline && queueLen === 0) return null;
   const isOffline = !isOnline;
-  // Ventas rechazadas por el servidor: no se mandan solas. Antes decía "Mandando…" para siempre.
+  // Lo que el servidor rechazó no se manda solo. Antes decía "Mandando…" para siempre.
+  // "Cambios" y no "ventas": por la misma cola van las anulaciones, los movimientos de caja y los cierres.
   if (!isOffline && bloqueados > 0 && onReintentar) {
     return (
       <button type="button" onClick={onReintentar} style={{
@@ -216,7 +186,7 @@ export const SyncBanner: React.FC<{ queueLen: number; isOnline: boolean; bloquea
         background: 'var(--color-danger-bg)', color: 'var(--color-danger-dark)', border: 'none',
         borderBottom: '1px solid var(--color-danger-border)',
       }}>
-        {bloqueados} venta{bloqueados > 1 ? 's no se pudieron' : ' no se pudo'} guardar en internet · tocá acá para reintentar
+        {bloqueados} cambio{bloqueados > 1 ? 's no se pudieron' : ' no se pudo'} guardar en internet · tocá acá para reintentar
       </button>
     );
   }
@@ -232,15 +202,10 @@ export const SyncBanner: React.FC<{ queueLen: number; isOnline: boolean; bloquea
     }}>
       {isOffline
         ? 'Sin internet: podés seguir vendiendo, se manda solo cuando vuelva'
-        : `Mandando ${queueLen} venta${queueLen > 1 ? 's' : ''} guardada${queueLen > 1 ? 's' : ''}...`}
+        : `Mandando ${queueLen} cambio${queueLen > 1 ? 's' : ''} guardado${queueLen > 1 ? 's' : ''}…`}
     </div>
   );
 };
-
-// ─── Divider ─────────────────────────────────────────────────────────────────
-export const Divider: React.FC<{ style?: React.CSSProperties }> = ({ style }) => (
-  <div style={{ height:1, background:'var(--border)', margin:'14px 0', ...style }} />
-);
 
 // ─── Section title ────────────────────────────────────────────────────────────
 export const SectionTitle: React.FC<{ children: ReactNode }> = ({ children }) => (

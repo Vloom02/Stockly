@@ -34,7 +34,9 @@ const CajeroGate: React.FC = () => {
   const [showPinDueno, setShowPinDueno] = useState(false);
 
   const activos = empleados.filter(e => e.activo !== false);
-  const huellaCajero = useHuella(elegido ? claveHuellaCajero(elegido.legajo) : null);
+  // Huella solo si hay un empleado: Android no distingue de quién es el dedo (ver EmpleadoContext).
+  const conHuella = activos.length === 1;
+  const huellaCajero = useHuella(elegido && conHuella ? claveHuellaCajero(elegido.legajo) : null);
 
   const entrarCajero = async (clave: string) => {
     if (!elegido) return false;
@@ -135,7 +137,7 @@ const CajeroGate: React.FC = () => {
           onSuccess={async (clave) => {
             const ok = await entrarCajero(clave);
             if (ok === true) {
-              if (huellaCajero.disponible && !huellaCajero.activa) dejarOfertaHuella(claveHuellaCajero(elegido.legajo), clave);
+              if (conHuella && huellaCajero.disponible && !huellaCajero.activa) dejarOfertaHuella(claveHuellaCajero(elegido.legajo), clave);
               setElegido(null);
             }
             return ok;

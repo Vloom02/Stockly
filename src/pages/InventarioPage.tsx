@@ -2,14 +2,19 @@
 // Inventario físico / conteo guiado. Reconcilia el stock real vs el del sistema
 // lote por lote. Al aplicar, usa updateLote (registra movimiento 'ajuste').
 // ═══════════════════════════════════════════════════════════════════════════
-import React, { useDeferredValue, useMemo, useState } from 'react';
+import React, { useDeferredValue, useMemo, useRef, useState } from 'react';
 import { IonContent, IonPage, IonToast, useIonViewWillEnter } from '@ionic/react';
 import { useHistory } from 'react-router-dom';
 import { ClipboardDocumentCheckIcon, MagnifyingGlassIcon } from '@heroicons/react/24/outline';
 import { useStore, formatearFecha } from '../context/StoreContext';
 import EmptyState from '../components/ui/EmptyState';
+import { Input } from '../components/ui/Input';
 import { Header } from './ProductoPage';
+import CampoCantidad from '../components/ui/CampoCantidad';
 import { useLectorFisico } from '../lib/useLectorFisico';
+import { useAtras } from '../lib/useAtras';
+import { useConfirm } from '../lib/useConfirm';
+import { paraBuscar } from '../lib/texto';
 import { useVentas } from '../ventas/context/VentasContext';
 
 const InventarioPage: React.FC = () => {
@@ -36,8 +41,8 @@ const InventarioPage: React.FC = () => {
   // Por nombre o por código (el lector físico escribe el código). Diferido: lo que se escribe se ve enseguida.
   const buscado = useDeferredValue(q);
   const lotes = useMemo(() => {
-    const t = buscado.trim().toLowerCase();
-    return todos.filter(l => !t || l.productoNombre.toLowerCase().includes(t) || codigoDe.get(l.productoId) === buscado.trim());
+    const t = paraBuscar(buscado);
+    return todos.filter(l => !t || paraBuscar(l.productoNombre).includes(t) || codigoDe.get(l.productoId) === buscado.trim());
   }, [todos, buscado, codigoDe]);
 
   // Diferencias de TODOS los lotes contados, aunque la búsqueda los oculte (antes se perdían).
@@ -46,13 +51,21 @@ const InventarioPage: React.FC = () => {
     return real !== undefined && real !== '' && parseInt(real, 10) !== (base[l.id!] ?? l.cantidad);
   }), [todos, conteo, base]);
 
+  const confirmar = useConfirm();
+  const pagina = useRef<HTMLDivElement>(null);
+  const volver = async () => {
+    if (diferencias.length > 0 && !(await confirmar('Todavía no aplicaste lo que contaste. Si salís ahora, se pierde.', { titulo: '¿Salir sin aplicar?', okText: 'Salir', peligro: true }))) return;
+    history.goBack();
+  };
+  useAtras(diferencias.length > 0, pagina, volver);
+
   const aplicar = async () => {
     if (diferencias.length === 0) return;
     // Lo vendido sin internet todavía no está en los lotes: ajustar ahora lo restaría dos veces.
     // Las trabadas (en cuarentena) no se mandan solas: si contaran, el conteo quedaba bloqueado para siempre.
     const sinMandar = ventas.outboxLen - ventas.bloqueados;
     if (sinMandar > 0) {
-      setToast({ show: true, msg: `Hay ${sinMandar} venta${sinMandar !== 1 ? 's' : ''} sin mandar. Conectate a internet, esperá que se manden y volvé a tocar "Aplicar ajustes".` });
+      setToast({ show: true, msg: `Hay ${sinMandar} venta${sinMandar !== 1 ? 's' : ''} sin mandar. Conectate a internet, esperá que se manden y volvé a tocar "Corregir".` });
       return;
     }
     setGuardando(true);
@@ -69,7 +82,7 @@ const InventarioPage: React.FC = () => {
       await ajustarLotes(nuevos);
       setConteo({});
       setBase({});
-      setToast({ show: true, msg: `Listo: ${nuevos.length} ${nuevos.length !== 1 ? 'compras ajustadas' : 'compra ajustada'}` });
+      setToast({ show: true, msg: `Listo: ${nuevos.length} ${nuevos.length !== 1 ? 'compras corregidas' : 'compra corregida'}` });
     } catch {
       setToast({ show: true, msg: 'No se pudo guardar el conteo. Probá de nuevo: lo que contaste sigue acá.' });
     }
@@ -79,47 +92,59 @@ const InventarioPage: React.FC = () => {
   return (
     <IonPage>
       <IonContent ref={lectorRef} style={{ '--background': 'var(--bg)' } as React.CSSProperties}>
-        <div style={{ padding: '20px 16px calc(190px + var(--sab,env(safe-area-inset-bottom))) 16px', maxWidth: 760, margin: '0 auto' }}>
-          <Header title="Contar la mercadería" onBack={() => history.goBack()} />
+        <div ref={pagina} style={{ padding: '20px 16px calc(110px + var(--sab,env(safe-area-inset-bottom))) 16px', maxWidth: 760, margin: '0 auto' }}>
+          <Header title="Contar la mercadería" onBack={volver} />
           <p style={{ fontSize: 16, color: 'var(--text-2)', margin: '0 0 14px', lineHeight: 1.5 }}>
-            Contá lo que hay en góndola y anotá la cantidad real. Te marcamos las diferencias y las ajustás de una.
+            Contá lo que hay en góndola y anotá la cantidad real. Te marcamos las diferencias y las corregís todas juntas.
           </p>
 
-          <div style={{ position: 'relative', marginBottom: 14 }}>
-            <MagnifyingGlassIcon width={16} height={16} style={{ position: 'absolute', left: 10, top: 11, color: 'var(--text-3)' }} />
-            <input className="campo"
-              value={q} onChange={e => setQ(e.target.value)} placeholder="Buscar producto…" aria-label="Buscar producto"
-              style={{ width: '100%', padding: '9px 12px 9px 32px', borderRadius: 'var(--radius)', color: 'var(--text)', fontFamily: 'inherit', fontSize: 16 }}
-            />
+          <div style={{ marginBottom: 10 }}>
+            <Input value={q} onChange={e => setQ(e.target.value)} placeholder="Buscar producto…" aria-label="Buscar producto"
+              leftIcon={<MagnifyingGlassIcon width={18} height={18} />} />
           </div>
 
+          {/* Arriba y siempre a la vista: abajo, con el teclado abierto, tapaba el campo donde se estaba escribiendo. */}
+          {(lotes.length > 0 || diferencias.length > 0) && (
+            <div style={{ position: 'sticky', top: 8, zIndex: 20, padding: '10px 10px 10px 16px', marginBottom: 12, background: 'var(--surface)', borderRadius: 'var(--radius-lg)', boxShadow: 'var(--shadow-md)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+              <span role="status" style={{ fontSize: 17, fontWeight: 700, color: diferencias.length ? 'var(--text)' : 'var(--text-2)' }}>
+                {diferencias.length === 0 ? 'Sin diferencias' : diferencias.length === 1 ? '1 diferencia' : `${diferencias.length} diferencias`}
+              </span>
+              <button type="button" onClick={aplicar} disabled={guardando || diferencias.length === 0} className="pressable boton-marca"
+                style={{ border: 'none', borderRadius: 'var(--radius)', minHeight: 48, padding: '0 20px', fontSize: 17, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit', opacity: guardando || diferencias.length === 0 ? 0.5 : 1 }}>
+                {guardando ? 'Corrigiendo…' : 'Corregir'}
+              </button>
+            </div>
+          )}
+
           {lotes.length === 0 ? (
-            <EmptyState icon={<ClipboardDocumentCheckIcon width={32} height={32} />} title="Nada para contar" description="No hay mercadería cargada en este local." />
+            <EmptyState icon={<ClipboardDocumentCheckIcon width={32} height={32} />} title={q ? 'Sin resultados' : 'Nada para contar'}
+              description={q ? `No hay mercadería cargada con "${q.trim()}".` : 'No hay mercadería cargada en este local.'} />
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               {lotes.slice(0, mostrar).map(l => {
                 const real = conteo[l.id!];
-                const diff = real !== undefined && real !== '' ? parseInt(real, 10) - l.cantidad : 0;
+                const sistema = base[l.id!] ?? l.cantidad; // lo que decía al empezar a contarlo: es contra lo que se corrige
+                const diff = real !== undefined && real !== '' ? parseInt(real, 10) - sistema : 0;
                 return (
                   <div key={l.id} style={{ display: 'flex', alignItems: 'center', gap: 10, background: 'var(--surface)', border: '1px solid ' + (diff !== 0 ? 'var(--brand-300)' : 'var(--border)'), borderRadius: 'var(--radius)', padding: '10px 12px' }}>
                     <div style={{ flex: 1, minWidth: 0 }}>
-                      <div style={{ fontSize: 16, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{l.productoNombre}</div>
-                      <div style={{ fontSize: 16, color: 'var(--text-3)' }}>Vence {formatearFecha(l.fechaVencimiento)} · sistema: {l.cantidad}</div>
+                      <div style={{ fontSize: 16, fontWeight: 600, overflowWrap: 'anywhere' }}>{l.productoNombre}</div>
+                      <div style={{ fontSize: 16, color: 'var(--text-2)' }}>Vence {formatearFecha(l.fechaVencimiento)} · en la app: {sistema}</div>
                     </div>
                     {diff !== 0 && (
                       <span style={{ fontSize: 16, fontWeight: 700, fontFamily: 'var(--font-mono)', color: diff > 0 ? 'var(--marca-texto)' : 'var(--level-vencido-fg)' }}>
                         {diff > 0 ? '+' : ''}{diff}
                       </span>
                     )}
-                    <input className="campo"
-                      type="number" inputMode="numeric" min={0}
+                    <CampoCantidad
                       aria-label={`Cantidad real de ${l.productoNombre}`}
-                      value={real ?? ''} placeholder={String(l.cantidad)}
-                      onChange={e => {
-                        setConteo(c => ({ ...c, [l.id!]: e.target.value }));
-                        setBase(b => (l.id! in b ? b : { ...b, [l.id!]: l.cantidad }));
+                      valor={real ?? ''} placeholder={String(sistema)} alLeerCodigo={setQ}
+                      alCambiar={t => {
+                        setConteo(c => ({ ...c, [l.id!]: t }));
+                        // Vacío = todavía no lo contó: se olvida lo de antes, si no lo vendido hasta que lo cuente se restaba dos veces.
+                        setBase(({ [l.id!]: antes, ...resto }) => (t === '' ? resto : { ...resto, [l.id!]: antes ?? l.cantidad }));
                       }}
-                      style={{ width: 72, minHeight: 48, textAlign: 'center', padding: '8px 6px', borderRadius: 'var(--radius)', color: 'var(--text)', fontFamily: 'var(--font-mono)', fontSize: 18, fontWeight: 700 }}
+                      style={{ width: 76, minHeight: 48, textAlign: 'center', padding: '8px 6px', borderRadius: 'var(--radius)', color: 'var(--text)', fontFamily: 'var(--font-mono)', fontSize: 18, fontWeight: 700 }}
                     />
                   </div>
                 );
@@ -133,18 +158,6 @@ const InventarioPage: React.FC = () => {
             </div>
           )}
         </div>
-
-        {/* Barra fija de aplicar */}
-        {diferencias.length > 0 && (
-          // Arriba de la barra de pestañas: antes quedaba tapada por ella y el botón no se veía.
-          <div style={{ position: 'fixed', left: 0, right: 0, bottom: 'calc(92px + var(--sab,env(safe-area-inset-bottom)))', zIndex: 101, padding: '12px 16px', background: 'var(--surface)', borderTop: '1px solid var(--border)', boxShadow: 'var(--shadow-md)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, maxWidth: 760, margin: '0 auto' }}>
-            <span style={{ fontSize: 16, color: 'var(--text-2)' }}>{diferencias.length} con diferencia</span>
-            <button type="button" onClick={aplicar} disabled={guardando} className="pressable boton-marca"
-              style={{ border: 'none', borderRadius: 'var(--radius)', padding: '11px 20px', fontSize: 16, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit', opacity: guardando ? 0.6 : 1 }}>
-              {guardando ? 'Ajustando…' : 'Aplicar ajustes'}
-            </button>
-          </div>
-        )}
 
         <IonToast isOpen={toast.show} message={toast.msg} duration={4500} onDidDismiss={() => setToast({ show: false, msg: '' })} />
       </IonContent>

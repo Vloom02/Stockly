@@ -28,17 +28,22 @@ export async function elegirYSubirFoto(comercioId: string, productoId: string): 
       width: 180,                    // se muestra a 44-56 px: 180 cubre una pantalla 3x (320 era casi el triple de peso)
       correctOrientation: true,      // ponytail: sin thumb aparte — bajar el tamaño de captura
     });
-  } catch {
+  } catch (e) {
+    if (/denied/i.test((e as Error)?.message ?? '')) // sin permiso no es "canceló": tocaba la foto y no pasaba nada
+      throw new Error('El celular no deja usar la cámara. Activá el permiso en Ajustes de Android → Aplicaciones → Stockly → Permisos.');
     return null; // canceló el selector
   }
   if (!foto.base64String) return null;
 
-  const path = `${comercioId}/${productoId}.jpg`;
+  // Un nombre nuevo cada vez, sin `upsert`: para reemplazar, Storage pide además permiso de lectura, y sin él rechazaba
+  // hasta la primera foto ("violates row-level security"): no se podía guardar ninguna.
+  // ponytail: la foto anterior queda en el servidor (unos 8 KB); borrarla necesita ese mismo permiso de lectura.
+  const path = `${comercioId}/${productoId}-${Date.now()}.jpg`;
   const { error } = await supabase.storage.from('productos')
-    // Caché de un año (antes 1 hora: cada hora se volvían a bajar todas las fotos); al cambiarla cambia el ?v=.
-    .upload(path, base64ABlob(foto.base64String), { upsert: true, contentType: 'image/jpeg', cacheControl: '31536000' });
-  if (error) throw new Error('No se pudo subir la foto: ' + error.message);
+    // Caché de un año (antes 1 hora: cada hora se volvían a bajar todas las fotos).
+    .upload(path, base64ABlob(foto.base64String), { contentType: 'image/jpeg', cacheControl: '31536000' });
+  if (error) { console.warn('[foto]', error.message); throw new Error('No se pudo subir la foto. Probá de nuevo con internet.'); }
 
   const { data } = supabase.storage.from('productos').getPublicUrl(path);
-  return `${data.publicUrl}?v=${Date.now()}`; // cache-bust al reemplazar la foto
+  return data.publicUrl;
 }

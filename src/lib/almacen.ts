@@ -50,14 +50,12 @@ export function almacenGet(key: string, def = ''): string {
   return v !== undefined ? v : def;
 }
 
-/** Escritura: actualiza caché (inmediato) y persiste (async, sin bloquear). */
-export function almacenSet(key: string, value: string): void {
+/** Escritura: actualiza caché (inmediato) y persiste (async, sin bloquear). Quien necesite saber si quedó guardado
+ *  de verdad espera la respuesta. */
+export function almacenSet(key: string, value: string): Promise<boolean> {
   cache.set(key, value);
-  if (esNativo()) {
-    Preferences.set({ key, value }).catch(() => { /* */ });
-  } else {
-    try { localStorage.setItem(key, value); } catch { /* */ }
-  }
+  if (esNativo()) return Preferences.set({ key, value }).then(() => true, () => false);
+  try { localStorage.setItem(key, value); return Promise.resolve(true); } catch { return Promise.resolve(false); }
 }
 
 /** Borrado: de caché y de almacenamiento persistente. */

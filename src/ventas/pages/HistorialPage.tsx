@@ -2,12 +2,13 @@
 // Historial de ventas — lee ventas_ventas con sus items. Filtros + export CSV.
 // ═══════════════════════════════════════════════════════════════════════════
 import React, { useEffect, useState, useMemo, useCallback } from 'react';
-import { fechaLocalISO } from '../../lib/vencimientos';
+import { fechaLocalISO, hora24 } from '../../lib/vencimientos';
+import { paraBuscar } from '../../lib/texto';
 import { IonContent, IonToast } from '@ionic/react';
 import { useAlVolver } from '../../lib/useAlVolver';
 import { supabase } from '../lib/supabase';
 import { todas } from '../../lib/todas';
-import { openDB, enqueueOutbox, esErrorPermanente, idbGetAll, OfflineVentaPayload } from '../lib/outbox';
+import { openDB, enqueueOutbox, esErrorPermanente, idbGetAll, OfflineAnulacionPayload, OfflineVentaPayload } from '../lib/outbox';
 import { ventasACSV, guardarCSV } from '../lib/exportar';
 import { avisoArchivo } from '../../lib/archivos';
 import { useAuth } from '../context/AuthContext';
@@ -21,7 +22,6 @@ import BotonVolver from '../components/BotonVolver';
 
 // Un solo formateador: toLocaleDateString con opciones arma uno nuevo en cada llamada (3.000 ventas trababan 2,6 s).
 const FMT_DIA = new Intl.DateTimeFormat('es-AR', { weekday: 'long', day: 'numeric', month: 'long' });
-const FMT_HORA = new Intl.DateTimeFormat('es-AR', { hour: '2-digit', minute: '2-digit' });
 
 interface VentaRow { id: string; total: number; descuento: number; metodo_pago: string; cliente: string; fiado: boolean; usuario: string; fecha: string; anulada?: boolean;
   /** Cobrada sin señal: está guardada en este equipo y todavía no llegó al servidor (trae sus renglones). */
@@ -32,10 +32,10 @@ const SaleCard: React.FC<{ venta: VentaRow; onAnulada: (id: string) => void; avi
   const confirmar = useConfirm();
   const [open, setOpen] = useState(false);
   const [anulando, setAnulando] = useState(false);
-  const [anuladaLocal, setAnuladaLocal] = useState(false); // optimista (offline)
+  const [sinRenglones, setSinRenglones] = useState(false); // no se pudieron traer: antes el dibujo de carga quedaba para siempre
   const [items, setItems] = useState<{ cantidad: number; precio_unit: number; subtotal: number; producto_id: string | null; nombre_producto?: string | null }[]>([]);
   const [prods, setProds] = useState<Record<string, string>>({});
-  const anulada = venta.anulada || anuladaLocal;
+  const { anulada } = venta;
 
   // Igual que las ventas: intenta online; si no hay red o falla, encola en el
   // outbox (el RPC es idempotente por venta_id → reintentar es seguro).
@@ -57,7 +57,10 @@ const SaleCard: React.FC<{ venta: VentaRow; onAnulada: (id: string) => void; avi
       if (!error) {
         onAnulada(venta.id);
         // Efectivo: el servidor anota esa plata como salida de caja (migraciones 18 y 19).
-        const devuelto = Number((data as { devuelto?: number } | null)?.devuelto ?? 0);
+        const { devuelto: d, duplicada } = (data ?? {}) as { devuelto?: number; duplicada?: boolean };
+        const devuelto = Number(d ?? 0);
+        // Ya la había anulado otro equipo: decir "Devolvele" otra vez hacía devolver la plata dos veces.
+        if (duplicada) { avisar(`Esta venta ya estaba anulada.${devuelto > 0 ? ` Devolvé ${formatMoney(devuelto)} solo si todavía no se hizo.` : ''}`); return; }
         avisar(devuelto > 0
           ? `Venta anulada. Devolvele ${formatMoney(devuelto)}: quedó anotado como salida de caja.`
           : 'Venta anulada. El stock volvió a la mercadería.');
@@ -70,7 +73,7 @@ const SaleCard: React.FC<{ venta: VentaRow; onAnulada: (id: string) => void; avi
     try {
       await openDB();
       await enqueueOutbox('anulacion', payload);
-      setAnuladaLocal(true);
+      onAnulada(venta.id);
       avisar('Sin señal: la anulación quedó guardada y se aplica sola cuando vuelva.');
     } catch {
       avisar('No se pudo anular la venta.');
@@ -84,7 +87,9 @@ const SaleCard: React.FC<{ venta: VentaRow; onAnulada: (id: string) => void; avi
     if (next && items.length === 0) {
       // Sin subir: los renglones están en este equipo, el servidor todavía no los tiene.
       if (venta.lineas) { setItems(venta.lineas.map(l => ({ cantidad: l.qty, precio_unit: l.precio, subtotal: l.precio * l.qty, producto_id: null, nombre_producto: l.nombre }))); return; }
-      const { data } = await supabase.from('ventas_items').select('*').eq('venta_id', venta.id);
+      const { data, error } = await supabase.from('ventas_items').select('*').eq('venta_id', venta.id);
+      setSinRenglones(!!error);
+      if (error) return;
       setItems(data ?? []);
       // El nombre guardado en la venta manda (si después se renombró o borró el producto, se ve el de ese día).
       const ids = [...new Set((data ?? []).filter(i => !i.nombre_producto).map(i => i.producto_id).filter(Boolean))];
@@ -97,18 +102,18 @@ const SaleCard: React.FC<{ venta: VentaRow; onAnulada: (id: string) => void; avi
     }
   };
 
-  const time = FMT_HORA.format(new Date(venta.fecha));
+  const time = hora24(new Date(venta.fecha));
   const metodoLabel = ({ efectivo: 'Efectivo', transferencia: 'Transferencia', tarjeta: 'Tarjeta', qr: 'QR' } as Record<string, string>)[venta.metodo_pago] ?? venta.metodo_pago;
 
   return (
     <Card variant="bordered" style={{ padding: 0, overflow: 'hidden', marginBottom: 7 }}>
       <button type="button" onClick={toggle} aria-expanded={open} className="pressable" style={{ width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '11px 14px', minHeight: 56, cursor: 'pointer', border: 'none', background: 'none', textAlign: 'left', fontFamily: 'inherit', color: 'var(--text)' }}>
         <div>
-          <div style={{ fontSize: 16, color: 'var(--text-2)' }}>{time} {venta.usuario && <Badge color="purple" style={{ marginLeft: 4, fontSize: 16 }}>{venta.usuario}</Badge>}
-            {anulada && <span style={{ marginLeft: 6, fontSize: 16, fontWeight: 700, color: 'var(--color-danger)', background: 'var(--color-danger-bg)', border: '1px solid var(--color-danger-border)', borderRadius: 'var(--radius-full)', padding: '1px 7px' }}>ANULADA</span>}
-            {venta.sinSubir && <span style={{ marginLeft: 6, fontSize: 16, fontWeight: 700, color: 'var(--level-urgente-fg)', background: 'var(--level-urgente-bg)', borderRadius: 'var(--radius-full)', padding: '1px 7px' }}>Falta subir</span>}
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, fontSize: 16, color: 'var(--text-2)' }}>{time} {venta.usuario && <Badge color="purple" style={{ fontSize: 16 }}>{venta.usuario}</Badge>}
+            {anulada && <span style={{ fontSize: 16, fontWeight: 700, color: 'var(--color-danger)', background: 'var(--color-danger-bg)', border: '1px solid var(--color-danger-border)', borderRadius: 'var(--radius-full)', padding: '1px 7px' }}>ANULADA</span>}
+            {venta.sinSubir && <span style={{ fontSize: 16, fontWeight: 700, color: 'var(--level-urgente-fg)', background: 'var(--level-urgente-bg)', borderRadius: 'var(--radius-full)', padding: '1px 7px' }}>Falta subir</span>}
           </div>
-          <div style={{ fontSize: 16, color: 'var(--text-3)', marginTop: 1 }}>{venta.fiado ? 'Fiado' : metodoLabel}{venta.cliente ? ` · ${venta.cliente}` : ''}</div>
+          <div style={{ fontSize: 16, color: 'var(--text-3)', marginTop: 3 }}>{venta.fiado ? 'Fiado' : metodoLabel}{venta.cliente ? ` · ${venta.cliente}` : ''}</div>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <span style={{ fontSize: 16, fontWeight: 800, color: 'var(--color-primary-dark)', fontFamily: 'var(--font-mono)', textDecoration: anulada ? 'line-through' : 'none' }}>{formatMoney(venta.total)}</span>
@@ -117,7 +122,7 @@ const SaleCard: React.FC<{ venta: VentaRow; onAnulada: (id: string) => void; avi
       </button>
       {open && (
         <div style={{ borderTop: '1px solid var(--border)', padding: '10px 14px', background: 'var(--surface-2)' }}>
-          {items.length === 0 ? <Skeleton height={14} /> : items.map((it, i) => (
+          {items.length === 0 ? (sinRenglones ? <p style={{ fontSize: 16, margin: 0 }}>Sin internet: qué se vendió se ve cuando vuelva la señal.</p> : <Skeleton height={14} />) : items.map((it, i) => (
             <div key={i} style={{ display: 'flex', justifyContent: 'space-between', fontSize: 16, padding: '2px 0' }}>
               <span>{it.nombre_producto || (it.producto_id && prods[it.producto_id]) || 'Venta rápida'} <span style={{ color: 'var(--text-3)' }}>x{it.cantidad}</span></span>
               <span style={{ fontFamily: 'var(--font-mono)' }}>{formatMoney(it.subtotal)}</span>
@@ -142,6 +147,7 @@ const HistorialPage: React.FC = () => {
   const { state: { outboxLen } } = useVentas();
   const [ventas, setVentas] = useState<VentaRow[]>([]);
   const [pendientes, setPendientes] = useState<VentaRow[]>([]);
+  const [anuladasEnCola, setAnuladasEnCola] = useState<Set<string>>(new Set());
   const [loading, setLoading] = useState(true);
   const [showFilters, setShowFilters] = useState(false);
   const [filters, setFilters] = useState<HistoryFilters>({ metodoPago: '', cliente: '', dateFrom: '', dateTo: '' });
@@ -156,7 +162,10 @@ const HistorialPage: React.FC = () => {
     // (antes esas ventas no aparecían en ningún lado hasta que subían).
     try {
       await openDB();
-      setPendientes((await idbGetAll<OutboxItem>('outbox')).filter(i => i.kind === 'venta')
+      const enCola = await idbGetAll<OutboxItem>('outbox');
+      // Anulada sin señal: el servidor todavía la cuenta como venta, y al volver a la pantalla dejaba de decir ANULADA.
+      setAnuladasEnCola(new Set(enCola.filter(i => i.kind === 'anulacion' && !i.bloqueado).map(i => (i.payload as OfflineAnulacionPayload).ventaId)));
+      setPendientes(enCola.filter(i => i.kind === 'venta')
         .map(i => i.payload as OfflineVentaPayload).filter(v => v.comercioId === comercio.id)
         .map(v => ({ id: v.ventaId, total: v.total, descuento: v.descuento, metodo_pago: v.metodoPago, cliente: v.cliente, fiado: v.fiado,
           usuario: v.usuario ?? '', fecha: new Date(v.fecha).toISOString(), sinSubir: true,
@@ -180,15 +189,16 @@ const HistorialPage: React.FC = () => {
 
   // Una venta que ya llegó al servidor pero sigue en la cola (se cortó la respuesta) no se muestra dos veces.
   const conPendientes = useMemo(() => {
-    if (pendientes.length === 0) return ventas;
+    const delServidor = anuladasEnCola.size ? ventas.map(v => anuladasEnCola.has(v.id) ? { ...v, anulada: true } : v) : ventas;
+    if (pendientes.length === 0) return delServidor;
     const yaSubidas = new Set(ventas.map(v => v.id));
-    return [...pendientes.filter(p => !yaSubidas.has(p.id)), ...ventas].sort((a, b) => (a.fecha < b.fecha ? 1 : a.fecha > b.fecha ? -1 : 0));
-  }, [ventas, pendientes]);
+    return [...pendientes.filter(p => !yaSubidas.has(p.id)), ...delServidor].sort((a, b) => (a.fecha < b.fecha ? 1 : a.fecha > b.fecha ? -1 : 0));
+  }, [ventas, pendientes, anuladasEnCola]);
 
   const filtered = useMemo(() => conPendientes
     // Lo fiado no entró como plata, aunque quede guardado con "efectivo".
     .filter(v => !filters.metodoPago || (v.fiado ? 'fiado' : v.metodo_pago) === filters.metodoPago)
-    .filter(v => !filters.cliente || (v.cliente ?? '').toLowerCase().includes(filters.cliente.toLowerCase()))
+    .filter(v => !filters.cliente || paraBuscar(v.cliente).includes(paraBuscar(filters.cliente)))
     // Por el día en hora local (la fecha guardada es UTC: una venta de las 22 h caía al día siguiente).
     .filter(v => !filters.dateFrom || fechaLocalISO(new Date(v.fecha)) >= filters.dateFrom)
     .filter(v => !filters.dateTo || fechaLocalISO(new Date(v.fecha)) <= filters.dateTo),
@@ -226,14 +236,13 @@ const HistorialPage: React.FC = () => {
   return (
     <IonContent style={{ '--background': 'var(--bg)' } as React.CSSProperties}>
       <div style={{ padding: 'var(--space-4)', maxWidth: 520, margin: '0 auto', paddingBottom: 'calc(96px + var(--sab,env(safe-area-inset-bottom)))' }}>
-        <BotonVolver />
-        <h1 style={{ fontSize: 20, fontWeight: 700, marginBottom: 4 }}>Ventas anteriores</h1>
+        <BotonVolver titulo="Ventas anteriores" />
         <p style={{ fontSize: 16, color: 'var(--text-2)', marginBottom: 14 }}>Últimos 30 días</p>
-        {sinInternet && <p role="status" style={{ fontSize: 16, fontWeight: 600, margin: '0 0 12px' }}>Sin internet: las ventas se ven cuando vuelva la señal. No se borró nada.</p>}
+        {sinInternet && filtered.length > 0 && <p role="status" style={{ fontSize: 16, fontWeight: 600, margin: '0 0 12px' }}>Sin internet: puede faltar lo último. No se borró nada.</p>}
         <IonToast isOpen={!!aviso} message={aviso} duration={6500} onDidDismiss={() => setAviso('')} position="top" />
 
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2,1fr)', gap: 8, marginBottom: 12 }}>
-          <Card variant="bordered" style={{ padding: 10 }}><div style={{ fontSize: 16, color: 'var(--text-2)' }}>Ventas</div><div style={{ fontSize: 20, fontWeight: 700 }}>{filtered.length}</div></Card>
+          <Card variant="bordered" style={{ padding: 10 }}><div style={{ fontSize: 16, color: 'var(--text-2)' }}>Ventas</div><div style={{ fontSize: 20, fontWeight: 700 }}>{filtered.filter(v => !v.anulada).length}</div></Card>
           <Card variant="bordered" style={{ padding: 10 }}><div style={{ fontSize: 16, color: 'var(--text-2)' }}>Total</div><div style={{ fontSize: 18, fontWeight: 700, fontFamily: 'var(--font-mono)', paddingTop: 2 }}>{formatMoney(total)}</div></Card>
         </div>
 
@@ -248,12 +257,12 @@ const HistorialPage: React.FC = () => {
               <div style={{ gridColumn: '1 / -1' }}><label style={{ fontSize: 16, fontWeight: 600, color: 'var(--text-2)', display: 'block', marginBottom: 6 }}>Cómo pagó</label>
                 <Opciones etiqueta="Cómo pagó" columnas={3} valor={filters.metodoPago} onChange={v => setFilters(f => ({ ...f, metodoPago: v }))}
                   opciones={[{ valor: '', etiqueta: 'Todos' }, { valor: 'efectivo', etiqueta: 'Efectivo' }, { valor: 'transferencia', etiqueta: 'Transferencia' }, { valor: 'tarjeta', etiqueta: 'Tarjeta' }, { valor: 'qr', etiqueta: 'QR' }]} /></div>
-              <div><label style={{ fontSize: 16, color: 'var(--text-2)' }}>Cliente</label>
-                <input className="campo" value={filters.cliente} onChange={e => setFilters(f => ({ ...f, cliente: e.target.value }))} style={inputStyle} placeholder="Buscar..." /></div>
-              <div><label style={{ fontSize: 16, color: 'var(--text-2)' }}>Desde</label>
-                <input className="campo" type="date" value={filters.dateFrom} onChange={e => setFilters(f => ({ ...f, dateFrom: e.target.value }))} style={inputStyle} /></div>
-              <div><label style={{ fontSize: 16, color: 'var(--text-2)' }}>Hasta</label>
-                <input className="campo" type="date" value={filters.dateTo} onChange={e => setFilters(f => ({ ...f, dateTo: e.target.value }))} style={inputStyle} /></div>
+              <label style={{ fontSize: 16, color: 'var(--text-2)' }}>Cliente
+                <input className="campo" value={filters.cliente} onChange={e => setFilters(f => ({ ...f, cliente: e.target.value }))} style={inputStyle} placeholder="Buscar…" /></label>
+              <label style={{ fontSize: 16, color: 'var(--text-2)' }}>Desde
+                <input className="campo" type="date" value={filters.dateFrom} onChange={e => setFilters(f => ({ ...f, dateFrom: e.target.value }))} style={inputStyle} /></label>
+              <label style={{ fontSize: 16, color: 'var(--text-2)' }}>Hasta
+                <input className="campo" type="date" value={filters.dateTo} onChange={e => setFilters(f => ({ ...f, dateTo: e.target.value }))} style={inputStyle} /></label>
             </div>
             <Button variant="ghost" size="sm" fullWidth onClick={() => setFilters({ metodoPago: '', cliente: '', dateFrom: '', dateTo: '' })}>Limpiar filtros</Button>
           </Card>
@@ -263,7 +272,7 @@ const HistorialPage: React.FC = () => {
         {loading && filtered.length === 0 ? (
           <><Skeleton height={60} style={{ marginBottom: 7 }} /><Skeleton height={60} style={{ marginBottom: 7 }} /><Skeleton height={60} /></>
         ) : filtered.length === 0 ? (
-          <EmptyState icon={<ClipboardIcon size={44} color="var(--text-3)" />} title={activeFilters > 0 ? 'Sin resultados' : 'Sin ventas'} description={activeFilters > 0 ? 'Probá con otros filtros' : 'Todavía no registraste ventas'} />
+          <EmptyState icon={<ClipboardIcon size={44} color="var(--text-3)" />} title={sinInternet && ventas.length === 0 ? 'Sin internet' : activeFilters > 0 ? 'Sin resultados' : 'Sin ventas'} description={sinInternet && ventas.length === 0 ? 'Las ventas se ven cuando vuelva la señal.' : activeFilters > 0 ? 'Probá con otros filtros' : 'Todavía no registraste ventas'} />
         ) : (
           Object.entries(grouped).map(([day, vs]) => {
             const dayTotal = totalDia[day] ?? 0;

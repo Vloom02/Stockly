@@ -31,9 +31,9 @@ const SucursalesPage: React.FC = () => {
   const crear = async () => {
     if (creando) return; // anti doble-tap
     const nombre = nuevoNombre.trim();
-    if (!nombre) { setToast({ show: true, msg: 'Nombre obligatorio' }); return; }
+    if (!nombre) { setToast({ show: true, msg: 'Poné el nombre del local' }); return; }
     if (sucursalesActivas.some(s => s.nombre.trim().toLowerCase() === nombre.toLowerCase())) {
-      setToast({ show: true, msg: 'Ya existe una sucursal con ese nombre' }); return;
+      setToast({ show: true, msg: 'Ya hay un local con ese nombre' }); return;
     }
     setCreando(true);
     try {
@@ -46,12 +46,15 @@ const SucursalesPage: React.FC = () => {
   };
 
   const editar = async (id: string) => {
-    if (!editNombre.trim()) return;
+    if (!editNombre.trim()) { setToast({ show: true, msg: 'Poné el nombre del local' }); return; }
+    if (sucursalesActivas.some(x => x.id !== id && x.nombre.trim().toLowerCase() === editNombre.trim().toLowerCase())) {
+      setToast({ show: true, msg: 'Ya hay un local con ese nombre' }); return;
+    }
     const s = state.sucursales.find(x => x.id === id);
     if (!s) return;
     await updateSucursal({ ...s, nombre: editNombre.trim(), direccion: editDir.trim() || undefined });
     setEditando(null);
-    setToast({ show: true, msg: 'Actualizada' });
+    setToast({ show: true, msg: 'Local guardado' });
   };
 
   const seleccionar = (id: string) => {
@@ -63,8 +66,8 @@ const SucursalesPage: React.FC = () => {
   // Borrado LÓGICO (activa=false): no pierde el stock (los lotes quedan en la
   // base), solo deja de mostrarse. No se puede borrar la única sucursal.
   const borrar = async (s: typeof sucursalesActivas[number]) => {
-    if (sucursalesActivas.length <= 1) { setToast({ show: true, msg: 'No podés borrar la única sucursal' }); return; }
-    if (!(await confirmar(`¿Borrar la sucursal "${s.nombre}"? El stock que tenga cargado deja de verse (no se elimina).`, { peligro: true, okText: 'Borrar' }))) return;
+    if (sucursalesActivas.length <= 1) { setToast({ show: true, msg: 'No podés borrar el único local' }); return; }
+    if (!(await confirmar(`¿Borrar el local "${s.nombre}"? La mercadería que tenga cargada deja de verse.`, { peligro: true, okText: 'Borrar' }))) return;
     if (s.id === state.sucursalActivaId) {
       const otra = sucursalesActivas.find(x => x.id !== s.id);
       if (otra) setSucursalActiva(otra.id!);
@@ -83,7 +86,7 @@ const SucursalesPage: React.FC = () => {
           <Header title="Locales" onBack={() => history.goBack()} />
 
           <p style={{ fontSize: 16, color: 'var(--text-2)', marginBottom: 16 }}>
-            El stock se gestiona por sucursal. Cambiá la activa para ver o cargar productos en otra.
+            Cada local tiene su propia mercadería. Tocá "Usar" para ver y cargar la de otro.
           </p>
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 24 }}>
@@ -107,7 +110,7 @@ const SucursalesPage: React.FC = () => {
                       </div>
                     </>
                   ) : (
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 12 }}>
                       <div style={{
                         width: 40, height: 40, borderRadius: 'var(--radius)',
                         background: activa ? 'var(--brand-50)' : 'var(--surface-2)',
@@ -116,10 +119,10 @@ const SucursalesPage: React.FC = () => {
                       }}>
                         <BuildingStorefrontIcon width={20} height={20} />
                       </div>
-                      <div style={{ flex: 1, minWidth: 0 }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <div style={{ flex: '1 1 130px', minWidth: 0 }}>
+                        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
                           <span style={{ fontWeight: 600, fontSize: 16 }}>{s.nombre}</span>
-                          {activa && <Badge variant="success" size="sm">Activa</Badge>}
+                          {activa && <Badge variant="success" size="sm">En uso</Badge>}
                         </div>
                         {s.direccion && <div style={{ fontSize: 16, color: 'var(--text-2)', marginTop: 2 }}>{s.direccion}</div>}
                       </div>
@@ -139,9 +142,9 @@ const SucursalesPage: React.FC = () => {
                           onClick={() => borrar(s)}
                           style={{
                             background: 'none', border: 'none', cursor: 'pointer',
-                            color: 'var(--level-vencido-fg)', padding: 6, display: 'flex',
+                            color: 'var(--level-vencido-fg)', width: 48, height: 48, display: 'flex', alignItems: 'center', justifyContent: 'center',
                           }}>
-                          <TrashIcon width={18} height={18} />
+                          <TrashIcon width={22} height={22} />
                         </button>
                       )}
                     </div>
@@ -151,7 +154,7 @@ const SucursalesPage: React.FC = () => {
             })}
           </div>
 
-          <h2 style={{ fontSize: 16, fontWeight: 700, marginBottom: 8 }}>Nueva sucursal</h2>
+          <h2 style={{ fontSize: 16, fontWeight: 700, marginBottom: 8 }}>Agregar otro local</h2>
           <Card padding="md">
             <Field label="Nombre">
               <Input value={nuevoNombre} onChange={e => setNuevoNombre(e.target.value)}
@@ -161,7 +164,7 @@ const SucursalesPage: React.FC = () => {
               <Input value={nuevaDir} onChange={e => setNuevaDir(e.target.value)} placeholder="Opcional" />
             </Field>
             <Button variant="primary" size="md" fullWidth onClick={crear} disabled={creando}
-              icon={<PlusIcon width={18} height={18} />}>{creando ? 'Creando…' : 'Crear sucursal'}</Button>
+              icon={<PlusIcon width={18} height={18} />}>{creando ? 'Creando…' : 'Crear local'}</Button>
           </Card>
         </div>
 

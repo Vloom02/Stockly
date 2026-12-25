@@ -1,6 +1,7 @@
 // Resúmenes → Excel con formato (ExcelJS, se carga solo al exportar) y hoja para imprimir (HTML A4).
 import type { Worksheet } from 'exceljs';
 import { formatearPlata } from './numeros';
+import { escaparHtml as esc } from './texto';
 import { Rango, ResumenVentas, Perdidas, Fila, ControlEmpleado, fechaCorta } from './resumen';
 import { METODOS } from '../ventas/lib/exportar';
 // La misma letra de la app, metida en la hoja: el visor de impresión de Android no ve las fuentes de la app.
@@ -22,6 +23,8 @@ export interface DatosResumen {
 const plata = formatearPlata;
 const hora = (d: Date) => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 const pct = (parte: number, todo: number) => (todo > 0 ? parte / todo : 0);
+/** Los productos se comparan con lo que suman ellos: dividido por el total con descuento, uno daba 111%. */
+const sumaProductos = (v: ResumenVentas) => v.productos.reduce((s, p) => s + p.total, 0);
 
 /** Los renglones de "Concepto / Valor" que comparten la pantalla, el Excel y la hoja impresa. */
 export function cifras(d: DatosResumen): { titulo: string; filas: [string, number, 'plata' | 'entero'][] }[] {
@@ -169,11 +172,9 @@ export async function resumenAExcel(d: DatosResumen): Promise<Uint8Array> {
       ['Fecha', 'Hora', 'Empleado', 'Medio de pago', 'Descuento', 'Total'],
       v.ventas.map(x => [fechaExcel(x.fecha), fechaExcel(x.fecha), x.usuario || '', x.fiado ? 'Fiado' : METODOS[x.metodo_pago ?? ''] ?? (x.metodo_pago || ''), Number(x.descuento || 0), Number(x.total)]),
       ['fecha', 'hora', undefined, undefined, 'plata', 'plata'], [4, 5]);
-    // Sobre lo que suman los productos: dividido por el total con descuento, un producto daba 111%.
-    const totalProductos = v.productos.reduce((s, p) => s + p.total, 0);
     hojaDetalle(wb, 'Productos vendidos', [40, 12, 16, 12, 16, 12],
       ['Producto', 'Cantidad', 'Total', '% de lo vendido', 'Ganancia', 'Margen'],
-      v.productos.map(p => [p.nombre, p.cantidad, p.total, pct(p.total, totalProductos), p.ganancia ?? null, p.ganancia == null ? null : pct(p.ganancia, p.total)]),
+      v.productos.map(p => [p.nombre, p.cantidad, p.total, pct(p.total, sumaProductos(v)), p.ganancia ?? null, p.ganancia == null ? null : pct(p.ganancia, p.total)]),
       [undefined, 'entero', 'plata', 'pct', 'plata', 'pct'], [1, 2, 4]);
     hojaDetalle(wb, d.rango.porTurno ? 'Por turno' : 'Por día', [20, 10, 16],
       [d.rango.porTurno ? 'Turno' : 'Día', 'Ventas', 'Total'],
@@ -195,8 +196,6 @@ export async function resumenAExcel(d: DatosResumen): Promise<Uint8Array> {
 }
 
 // ─── Hoja para imprimir (A4) ────────────────────────────────────────────────
-const esc = (s: string) => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
-
 const tablaHtml = (titulos: string[], filas: string[][], numericas: number[]) =>
   `<table><thead><tr>${titulos.map((t, i) => `<th${numericas.includes(i) ? ' class="n"' : ''}>${esc(t)}</th>`).join('')}</tr></thead><tbody>${
     filas.map(f => `<tr>${f.map((c, i) => `<td${numericas.includes(i) ? ' class="n"' : ''}>${esc(c)}</td>`).join('')}</tr>`).join('')
@@ -205,14 +204,14 @@ const tablaHtml = (titulos: string[], filas: string[][], numericas: number[]) =>
 export function resumenAHtml(d: DatosResumen): string {
   const v = d.ventas;
   const fmt = (n: number, f: 'plata' | 'entero') => (f === 'plata' ? plata(n) : Math.round(n).toLocaleString('es-AR'));
-  const filasPct = (fs: Fila[]) => fs.map(f => [f.nombre, String(f.cantidad), plata(f.total), `${Math.round(pct(f.total, v?.total ?? 0) * 100)}%`]);
+  const filasPct = (fs: Fila[], todo: number) => fs.map(f => [f.nombre, String(f.cantidad), plata(f.total), `${Math.round(pct(f.total, todo) * 100)}%`]);
   const secciones = [
     !v ? '<p class="aviso">Sin internet: las ventas no se pudieron traer.</p>' : '',
     ...cifras(d).map(b => `<h2>${esc(b.titulo)}</h2>${tablaHtml(['Concepto', 'Valor'], b.filas.map(([n, x, f]) => [n, fmt(x, f)]), [1])}`),
-    v && v.porMetodo.length ? `<h2>Cómo te pagaron</h2>${tablaHtml(['Medio de pago', 'Ventas', 'Total', '%'], filasPct(v.porMetodo), [1, 2, 3])}` : '',
-    d.empleados.length ? `<h2>Control de empleados</h2>${tablaHtml(['Empleado', 'Ventas', 'Vendido', 'Sin stock', 'Diferencia de caja'], d.empleados.map(e => [e.nombre, String(e.ventas), plata(e.vendido), `${e.unidadesSinStock} u.`, e.cierres ? plata(e.diferenciaCaja) : '—']), [1, 2, 3, 4])}` : '',
+    v && v.porMetodo.length ? `<h2>Cómo te pagaron</h2>${tablaHtml(['Medio de pago', 'Ventas', 'Total', '%'], filasPct(v.porMetodo, v.total), [1, 2, 3])}` : '',
+    d.empleados.length ? `<h2>Control de empleados</h2>${tablaHtml(['Empleado', 'Ventas', 'Vendido', 'Sin stock', 'Bajas', 'Diferencia de caja'], d.empleados.map(e => [e.nombre, String(e.ventas), plata(e.vendido), `${e.unidadesSinStock} u.`, `${e.faltantes} u.`, e.cierres ? plata(e.diferenciaCaja) : '—']), [1, 2, 3, 4, 5])}` : '',
     v ? `<h2>${d.rango.porTurno ? 'Por turno' : 'Por día'}</h2>${tablaHtml([d.rango.porTurno ? 'Turno' : 'Día', 'Ventas', 'Total'], v.porDia.map(p => [p.nombre, String(p.cantidad), plata(p.total)]), [1, 2])}` : '',
-    v && v.productos.length ? `<h2>Lo más vendido</h2>${tablaHtml(['Producto', 'Cantidad', 'Total', '%'], filasPct(v.productos.slice(0, 25)), [1, 2, 3])}` : '',
+    v && v.productos.length ? `<h2>Lo más vendido</h2>${tablaHtml(['Producto', 'Cantidad', 'Total', '%'], filasPct(v.productos.slice(0, 25), sumaProductos(v)), [1, 2, 3])}` : '',
   ].join('');
   return `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Resumen ${esc(d.rango.titulo)}</title><style>
     @font-face { font-family: 'Nunito'; src: url('${nunito}') format('woff2'); font-weight: 200 1000; }

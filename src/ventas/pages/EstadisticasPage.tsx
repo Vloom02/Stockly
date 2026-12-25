@@ -44,8 +44,7 @@ const EstadisticasPage: React.FC = () => {
   return (
     <IonContent style={{ '--background': 'var(--bg)' } as React.CSSProperties}>
       <div style={{ padding: 'var(--space-4)', maxWidth: 520, margin: '0 auto', paddingBottom: 'calc(96px + var(--sab,env(safe-area-inset-bottom)))' }}>
-        <BotonVolver />
-        <h1 style={{ fontSize: 20, fontWeight: 700, marginBottom: 4 }}>Lo más vendido</h1>
+        <BotonVolver titulo="Lo más vendido" />
         <p style={{ fontSize: 16, color: 'var(--text-2)', marginBottom: 14 }}>Últimos 30 días (necesita conexión)</p>
 
         {loading ? (

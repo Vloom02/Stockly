@@ -10,16 +10,7 @@ interface Props {
   onCancel: () => void;
 }
 
-/**
- * Modal de escaneo de códigos de barras.
- *
- * En la web usa la API BarcodeDetector (Chrome/Edge móvil).
- * Si no está disponible, ofrece entrada manual.
- *
- * En la versión Android nativa (Capacitor), se usaría
- * @capacitor-community/barcode-scanner — está incluido en package.json
- * y se puede integrar fácilmente con un BarcodeScanner.scan() call.
- */
+/** Escáner de códigos con la cámara (BarcodeDetector: lo trae el WebView de Android y Chrome). Si no hay cámara o permiso, se escribe a mano. */
 const ScannerModal: React.FC<Props> = ({ onCodigoDetectado, onCancel }) => {
   const videoRef = useRef<HTMLVideoElement>(null);
   const [error, setError] = useState<string | null>(null);
@@ -53,6 +44,7 @@ const ScannerModal: React.FC<Props> = ({ onCodigoDetectado, onCancel }) => {
   }, []);
 
   useEffect(() => {
+    if (aMano) return; // escribiendo el código, la cámara (y la linterna) no quedan prendidas
     let stream: MediaStream | null = null;
     let active = true;
     let detector: any = null;
@@ -133,8 +125,9 @@ const ScannerModal: React.FC<Props> = ({ onCodigoDetectado, onCancel }) => {
     return () => {
       active = false;
       if (stream) stream.getTracks().forEach(t => t.stop());
+      setLinterna('no');
     };
-  }, []);
+  }, [aMano]);
 
   const handleManual = () => {
     const val = manualValue.trim();
@@ -157,7 +150,7 @@ const ScannerModal: React.FC<Props> = ({ onCodigoDetectado, onCancel }) => {
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'space-between',
-        padding: '12px 16px calc(12px + env(safe-area-inset-top)) 16px',
+        padding: 'calc(12px + env(safe-area-inset-top)) 16px 12px 16px',
         background: 'rgba(0,0,0,0.5)',
       }}>
         <button
@@ -231,26 +224,30 @@ const ScannerModal: React.FC<Props> = ({ onCodigoDetectado, onCancel }) => {
             height: '100%',
             textAlign: 'center',
           }}>
-            <div style={{ marginBottom: 16, color: 'var(--marca-texto)', display: 'flex', justifyContent: 'center' }}><IcoCameraIcon width={56} height={56} /></div>
+            <div style={{ marginBottom: 16, color: '#fff', display: 'flex', justifyContent: 'center' }}><IcoCameraIcon width={56} height={56} /></div>
             <div style={{ fontSize: 16, marginBottom: 8 }}>
-              {aMano ? 'Escribí los números que están debajo de las barras' : (error || 'Tu navegador no soporta el escaneo automático')}
+              {aMano ? 'Escribí los números que están debajo de las barras' : (error || 'Este equipo no puede leer códigos con la cámara')}
             </div>
             {!aMano && <div style={{ fontSize: 16, marginBottom: 24, maxWidth: 320 }}>
               {error === 'Permiso de cámara denegado'
-                ? 'Activá el permiso de cámara desde Ajustes de Android → Aplicaciones → Stockly → Permisos. Mientras tanto, podés ingresar el código manualmente.'
-                : 'Podés ingresar el código manualmente o instalar la app en tu celular para usar el escáner nativo'}
+                ? 'Activá el permiso de cámara desde Ajustes de Android → Aplicaciones → Stockly → Permisos. Mientras tanto, escribí el código acá abajo.'
+                : 'Escribí los números que están debajo de las barras, o usá un lector.'}
             </div>}
             <input className="campo"
               type="text"
               inputMode="numeric"
-              placeholder="Ingresar código manual"
+              placeholder="Código de barras"
+              aria-label="Código de barras"
+              autoFocus={aMano}
+              onKeyDown={e => { if (e.key === 'Enter') handleManual(); }}
               value={manualValue}
               onChange={e => setManualValue(e.target.value)}
               style={{
                 width: '100%',
                 maxWidth: 320,
                 padding: 12,
-                fontSize: 16,
+                minHeight: 52,
+                fontSize: 20,
                 borderRadius: 10,
                 color: 'var(--text)', // sobre .campo (claro): en blanco no se veía lo escrito
                 outline: 'none',
@@ -276,6 +273,12 @@ const ScannerModal: React.FC<Props> = ({ onCodigoDetectado, onCancel }) => {
                 opacity: manualValue.trim() ? 1 : 0.5,
               }}
             >Usar este código</button>
+            {aMano && (
+              <button type="button" onClick={() => setAMano(false)}
+                style={{ marginTop: 14, minHeight: 52, padding: '8px 18px', border: 'none', borderRadius: 12, cursor: 'pointer', fontFamily: 'inherit', fontSize: 17, fontWeight: 700, background: 'rgba(255,255,255,0.15)', color: '#fff' }}>
+                Volver a la cámara
+              </button>
+            )}
           </div>
         )}
       </div>

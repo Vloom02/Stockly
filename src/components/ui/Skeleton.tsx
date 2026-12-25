@@ -71,9 +71,3 @@ export const SkeletonDashboard: React.FC = () => (
     </div>
   </div>
 );
-
-export const SkeletonList: React.FC<{ count?: number }> = ({ count = 5 }) => (
-  <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-    {Array.from({ length: count }).map((_, i) => <SkeletonLoteCard key={i} />)}
-  </div>
-);

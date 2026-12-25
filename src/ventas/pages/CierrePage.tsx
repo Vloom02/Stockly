@@ -15,56 +15,36 @@ import { useVentas } from '../context/VentasContext';
 import { useOwner } from '../context/OwnerContext';
 import { openDB, getLocalSetting, setLocalSetting } from '../lib/outbox';
 import { formatMoney } from '../context/VentasContext';
-import { Card, StatCard, SectionTitle, EmptyState, Skeleton } from '../components/ui';
+import { Card, StatCard, SectionTitle, EmptyState, Opciones, Skeleton } from '../components/ui';
 import { BanknotesIcon, ArrowPathIcon, LockClosedIcon } from '../components/ui/icons';
 import PinPad from '../components/PinPad';
 
 import { parseMonto } from '../../lib/numeros';
-import { totalesPorMetodo, arqueo, MovCaja } from '../lib/caja';
+import { totalesPorMetodo, arqueo, rangoDeTurno, MovCaja } from '../lib/caja';
+import { todas } from '../../lib/todas';
+import { fechaLocalISO, hora24 } from '../../lib/vencimientos';
+import { useAlVolver } from '../../lib/useAlVolver';
 import BotonVolver from '../components/BotonVolver';
-import { MoonIcon as IcoMoonIcon, SunIcon as IcoSunIcon } from '@heroicons/react/24/outline';
 import { ClockIcon as IcoClockIcon } from '@heroicons/react/24/outline';
 interface VentaRow { id: string; total: number; metodo_pago: string; fecha: string; fiado: boolean; anulada?: boolean; }
 interface CierreRow { id: string; cajero_nombre: string; hasta: string; total: number; diferencia: number; efectivo_contado: number; }
 type TurnoId = 'manana' | 'tarde' | 'noche';
-interface Turno { id: TurnoId; nombre: string; Icono: typeof IcoSunIcon; startHour: number; endHour: number; }
+interface Turno { id: TurnoId; nombre: string; startHour: number; endHour: number; }
 
 // Horarios de turno CONFIGURABLES (hora de inicio de cada uno; el fin es el
 // inicio del siguiente, y la noche termina donde arranca la mañana del otro día).
-export interface HorasTurnos { manana: number; tarde: number; noche: number; }
-export const HORAS_DEFAULT: HorasTurnos = { manana: 6, tarde: 14, noche: 22 };
+interface HorasTurnos { manana: number; tarde: number; noche: number; }
+const HORAS_DEFAULT: HorasTurnos = { manana: 6, tarde: 14, noche: 22 };
 
-export function armarTurnos(h: HorasTurnos): Turno[] {
+function armarTurnos(h: HorasTurnos): Turno[] {
   return [
-    { id: 'manana', nombre: 'Mañana', Icono: IcoSunIcon, startHour: h.manana, endHour: h.tarde },
-    { id: 'tarde',  nombre: 'Tarde',  Icono: IcoSunIcon, startHour: h.tarde,  endHour: h.noche },
-    { id: 'noche',  nombre: 'Noche',  Icono: IcoMoonIcon, startHour: h.noche,  endHour: h.manana },
+    { id: 'manana', nombre: 'Mañana', startHour: h.manana, endHour: h.tarde },
+    { id: 'tarde',  nombre: 'Tarde',  startHour: h.tarde,  endHour: h.noche },
+    { id: 'noche',  nombre: 'Noche',  startHour: h.noche,  endHour: h.manana },
   ];
 }
 
-function rangoTurno(turno: Turno, ahora: Date): { inicio: Date; fin: Date } {
-  const inicio = new Date(ahora);
-  const fin = new Date(ahora);
-  if (turno.id !== 'noche') {
-    inicio.setHours(turno.startHour, 0, 0, 0);
-    fin.setHours(turno.endHour, 0, 0, 0);
-    return { inicio, fin };
-  }
-  // Noche: cruza la medianoche → [inicio noche, inicio mañana del día siguiente)
-  const h = ahora.getHours();
-  if (h >= turno.startHour) {
-    inicio.setHours(turno.startHour, 0, 0, 0);
-    fin.setDate(fin.getDate() + 1);
-    fin.setHours(turno.endHour, 0, 0, 0);
-  } else {
-    inicio.setDate(inicio.getDate() - 1);
-    inicio.setHours(turno.startHour, 0, 0, 0);
-    fin.setHours(turno.endHour, 0, 0, 0);
-  }
-  return { inicio, fin };
-}
-
-export function turnoActual(ahora: Date, hs: HorasTurnos = HORAS_DEFAULT): TurnoId {
+function turnoActual(ahora: Date, hs: HorasTurnos = HORAS_DEFAULT): TurnoId {
   const h = ahora.getHours();
   if (h >= hs.manana && h < hs.tarde) return 'manana';
   if (h >= hs.tarde && h < hs.noche) return 'tarde';
@@ -77,13 +57,14 @@ const metodoLabel = (k: string) =>
 const CierrePage: React.FC = () => {
   const { comercio, sucursalActiva } = useAuth();
   const { state: { outboxLen: cola } } = useVentas();
-  const { setPin } = useOwner();
+  const { setPin, tryUnlock } = useOwner();
   const history = useHistory();
   const [ventas, setVentas]   = useState<VentaRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [efectivoContado, setEfectivoContado] = useState('');
   const [selTurno, setSelTurno] = useState<TurnoId>(() => turnoActual(new Date()));
-  const [showPinPad, setShowPinPad] = useState(false);
+  // Para cambiar la clave primero se pide la de ahora: con la pantalla abierta, cualquiera podía poner otra.
+  const [cambioClave, setCambioClave] = useState<'' | 'actual' | 'nueva'>('');
   const [pinToast, setPinToast] = useState(false);
   const [horas, setHoras] = useState<HorasTurnos>(HORAS_DEFAULT);
   const [editHoras, setEditHoras] = useState(false);
@@ -107,13 +88,17 @@ const CierrePage: React.FC = () => {
 
   const guardarHoras = (h: HorasTurnos) => {
     setHoras(h);
+    setAhora(new Date());
     setSelTurno(turnoActual(new Date(), h));
     openDB().then(() => setLocalSetting('horas-turnos', JSON.stringify(h))).catch(() => {});
   };
 
   const TURNOS = useMemo(() => armarTurnos(horas), [horas]);
   const turno = TURNOS.find(t => t.id === selTurno)!;
-  const { inicio, fin } = useMemo(() => rangoTurno(turno, new Date()), [turno]);
+  // La hora con la que se armó la pantalla: se renueva al volver o al actualizar (la pantalla queda viva de un día al otro).
+  const [ahora, setAhora] = useState(() => new Date());
+  useAlVolver(() => setAhora(new Date()));
+  const { inicio, fin } = useMemo(() => rangoDeTurno(turno.startHour, turno.endHour, ahora), [turno, ahora]);
 
   const [movs, setMovs] = useState<MovCaja[]>([]);
   const [cierres, setCierres] = useState<CierreRow[]>([]);
@@ -123,24 +108,29 @@ const CierrePage: React.FC = () => {
     if (!comercio) { setLoading(false); return; }
     setLoading(true);
     const desdeIso = inicio.toISOString(), hastaIso = fin.toISOString();
-    let q = supabase
-      .from('ventas_ventas').select('id, total, metodo_pago, fecha, fiado, anulada')
-      .eq('comercio_id', comercio.id)
-      .gte('fecha', desdeIso).lt('fecha', hastaIso);
+    // De a 1.000: un turno cargado se pasaba y el total quedaba corto sin avisar.
+    const pedirVentas = todas<VentaRow>((a, b) => {
+      let q = supabase
+        .from('ventas_ventas').select('id, total, metodo_pago, fecha, fiado, anulada')
+        .eq('comercio_id', comercio.id)
+        .gte('fecha', desdeIso).lt('fecha', hastaIso);
+      if (sucursalActiva) q = q.eq('sucursal_id', sucursalActiva.id);
+      return q.order('fecha', { ascending: false }).order('id').range(a, b);
+    }).catch(() => null);
     let qm = supabase.from('ventas_caja_mov').select('tipo, monto, fecha, turno_desde')
       .eq('comercio_id', comercio.id).gte('fecha', desdeIso).lt('fecha', hastaIso);
-    if (sucursalActiva) { q = q.eq('sucursal_id', sucursalActiva.id); qm = qm.eq('sucursal_id', sucursalActiva.id); }
+    if (sucursalActiva) qm = qm.eq('sucursal_id', sucursalActiva.id);
     // Los cierres de los cajeros (cada uno lo registra al cerrar su turno) van en la misma tanda: antes se pedían
     // aparte, dos veces al entrar (una al abrir y otra cuando llegaban las ventas).
     const [rv, rm, rc] = await Promise.all([
-      q.order('fecha', { ascending: false }),
+      pedirVentas,
       qm,
       supabase.from('ventas_cierres').select('id, cajero_nombre, hasta, total, diferencia, efectivo_contado')
         .eq('comercio_id', comercio.id).order('hasta', { ascending: false }).limit(10),
     ]);
     // Sin internet se deja lo que ya se veía y se avisa (antes decía "Sin ventas").
-    setSinInternet(!!(rv.error || rm.error));
-    if (!rv.error) setVentas((rv.data ?? []) as VentaRow[]);
+    setSinInternet(!!(!rv || rm.error));
+    if (rv) setVentas(rv);
     if (!rm.error) setMovs((rm.data ?? []) as MovCaja[]);
     if (!rc.error) setCierres((rc.data ?? []) as CierreRow[]);
     setLoading(false);
@@ -163,43 +153,25 @@ const CierrePage: React.FC = () => {
   const contado = parseMonto(efectivoContado) || 0;
   const diferencia = efectivoContado === '' ? null : contado - totalEfectivo;
 
-  const esTurnoActual = selTurno === turnoActual(new Date(), horas);
-  const fmtHora = (d: Date) => d.toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' });
+  const esTurnoActual = selTurno === turnoActual(ahora, horas);
+  const esDeAyer = !esTurnoActual && fechaLocalISO(inicio) !== fechaLocalISO(ahora);
 
   return (
     <IonContent style={{ '--background': 'var(--bg)' } as React.CSSProperties}>
       <div style={{ padding: 'var(--space-4)', maxWidth: 520, margin: '0 auto', paddingBottom: 'calc(96px + var(--sab,env(safe-area-inset-bottom)))' }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
-          <BotonVolver />
-          <h1 style={{ fontSize: 20, fontWeight: 700 }}>Cerrar la caja</h1>
-          <button onClick={load} aria-label="Actualizar datos" className="pressable" style={{ background: 'var(--surface-2)', border: 'none', boxShadow: 'var(--shadow-sm)', borderRadius: 'var(--radius-full)', width: 48, height: 48, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+        <BotonVolver titulo="Cerrar la caja" accion={
+          <button type="button" onClick={() => setAhora(new Date())} aria-label="Actualizar datos" className="pressable" style={{ background: 'var(--surface-2)', border: 'none', boxShadow: 'var(--shadow-sm)', borderRadius: 'var(--radius-full)', width: 48, height: 48, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
             <ArrowPathIcon size={22} color="var(--text-2)" />
           </button>
-        </div>
+        } />
         <p style={{ fontSize: 16, color: 'var(--text-2)', marginBottom: 12 }}>
-          {sucursalActiva ? `${sucursalActiva.nombre} · ` : ''}Turno {turno.nombre.toLowerCase()} ({fmtHora(inicio)}–{fmtHora(fin)})
+          {sucursalActiva ? `${sucursalActiva.nombre} · ` : ''}Turno {turno.nombre.toLowerCase()}{esDeAyer ? ' de ayer' : ''} ({hora24(inicio)} a {hora24(fin)})
           {esTurnoActual && <span style={{ color: 'var(--color-primary-dark)', fontWeight: 600 }}> · en curso</span>}
         </p>
 
-        <div style={{ display: 'flex', gap: 6, marginBottom: 14 }}>
-          {TURNOS.map(t => {
-            const activo = t.id === selTurno;
-            const esActual = t.id === turnoActual(new Date(), horas);
-            return (
-              <button key={t.id} onClick={() => setSelTurno(t.id)}
-                style={{
-                  flex: 1, padding: '8px 4px', borderRadius: 'var(--radius)', cursor: 'pointer', fontFamily: 'inherit',
-                  border: activo ? '1.5px solid var(--color-primary)' : '2px solid transparent', boxShadow: 'var(--shadow-sm)',
-                  background: activo ? 'var(--color-primary-bg)' : 'var(--surface)',
-                  color: activo ? 'var(--color-primary-dark)' : 'var(--text-2)',
-                  fontWeight: 600, fontSize: 16, position: 'relative',
-                }}>
-                <div style={{ display: 'flex', justifyContent: 'center' }}><t.Icono width={22} height={22} /></div>
-                <div>{t.nombre}</div>
-                {esActual && <div style={{ position: 'absolute', top: 4, right: 4, width: 7, height: 7, borderRadius: '50%', background: 'var(--color-primary)' }} />}
-              </button>
-            );
-          })}
+        <div style={{ marginBottom: 14 }}>
+          <Opciones etiqueta="Turno" columnas={3} valor={selTurno} onChange={v => { setAhora(new Date()); setSelTurno(v as TurnoId); }}
+            opciones={TURNOS.map(t => ({ valor: t.id, etiqueta: t.nombre }))} />
         </div>
 
         {/* Horarios configurables */}
@@ -241,13 +213,13 @@ const CierrePage: React.FC = () => {
         {!loading && (sinInternet || cola > 0) && (
           <p role="alert" style={{ fontSize: 16, fontWeight: 700, color: 'var(--color-danger-dark)', background: 'var(--color-danger-bg)', borderRadius: 'var(--radius)', padding: 12, margin: '0 0 12px' }}>
             {cola > 0
-              ? `Hay ${cola} ${cola === 1 ? 'venta' : 'ventas'} sin subir de este equipo: no ${cola === 1 ? 'está contado' : 'están contados'} acá. Esperá que suban antes de contar la caja.`
+              ? `Hay ${cola} ${cola === 1 ? 'cambio' : 'cambios'} de este equipo sin subir: todavía no ${cola === 1 ? 'cuenta' : 'cuentan'} acá. Esperá que ${cola === 1 ? 'suba' : 'suban'} antes de contar la caja.`
               : 'Sin internet: estos números pueden estar incompletos.'}
           </p>
         )}
         {loading ? (
           <><Skeleton height={70} style={{ marginBottom: 8 }} /><Skeleton height={140} style={{ marginBottom: 8 }} /><Skeleton height={120} /></>
-        ) : cantidad === 0 ? (
+        ) : ventas.length === 0 && movs.length === 0 ? (
           sinInternet
             ? <EmptyState icon={<BanknotesIcon size={44} color="var(--text-3)" />} title="Sin internet" description="Las ventas del turno se ven cuando vuelva la señal. No se borró nada." />
             : <EmptyState icon={<BanknotesIcon size={44} color="var(--text-3)" />} title={`Sin ventas en el turno ${turno.nombre.toLowerCase()}`} description="Cuando haya ventas en este turno, vas a ver el cierre acá." />
@@ -256,7 +228,7 @@ const CierrePage: React.FC = () => {
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3,1fr)', gap: 8, marginBottom: 14 }}>
               <StatCard label="Ventas" value={cantidad} />
               <StatCard label="Total" value={<span style={{ fontFamily: 'var(--font-mono)', fontSize: 16 }}>{formatMoney(total)}</span>} color="var(--color-primary-dark)" />
-              <StatCard label="Ticket prom." value={<span style={{ fontFamily: 'var(--font-mono)', fontSize: 16 }}>{formatMoney(ticketProm)}</span>} />
+              <StatCard label="Promedio" value={<span style={{ fontFamily: 'var(--font-mono)', fontSize: 16 }}>{formatMoney(ticketProm)}</span>} />
             </div>
 
             <Card style={{ marginBottom: 14 }}>
@@ -291,9 +263,9 @@ const CierrePage: React.FC = () => {
                 <span style={{ fontSize: 16, color: 'var(--text-2)', fontWeight: 600 }}>Efectivo esperado</span>
                 <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 700 }}>{formatMoney(totalEfectivo)}</span>
               </div>
-              <label style={{ fontSize: 16, color: 'var(--text-2)', display: 'block', marginBottom: 4 }}>Efectivo contado en caja</label>
-              <input className="campo" type="text" inputMode="decimal" value={efectivoContado} onChange={e => setEfectivoContado(e.target.value)}
-                placeholder="0.00"
+              <label htmlFor="efectivo-contado" style={{ fontSize: 16, color: 'var(--text-2)', display: 'block', marginBottom: 4 }}>Efectivo contado en caja</label>
+              <input id="efectivo-contado" className="campo" type="text" inputMode="decimal" value={efectivoContado} onChange={e => setEfectivoContado(e.target.value)}
+                placeholder="Ej: 25.000"
                 style={{ width: '100%', padding: 12, fontSize: 18, textAlign: 'center', fontFamily: 'var(--font-mono)', color: 'var(--text)', borderRadius: 'var(--radius)', outline: 'none' }} />
 
               {diferencia !== null && (
@@ -324,7 +296,7 @@ const CierrePage: React.FC = () => {
               <div key={c.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '9px 0', borderBottom: i < cierres.length - 1 ? '1px solid var(--border)' : 'none' }}>
                 <div>
                   <div style={{ fontSize: 16, fontWeight: 600 }}>{c.cajero_nombre || '—'}</div>
-                  <div style={{ fontSize: 16, color: 'var(--text-3)' }}>{new Date(c.hasta).toLocaleString('es-AR', { dateStyle: 'short', timeStyle: 'short' })} · {formatMoney(c.total)}</div>
+                  <div style={{ fontSize: 16, color: 'var(--text-3)' }}>{new Date(c.hasta).toLocaleDateString('es-AR', { day: 'numeric', month: 'numeric' })} {hora24(new Date(c.hasta))} · {formatMoney(c.total)}</div>
                 </div>
                 <span style={{ fontSize: 16, fontWeight: 700, fontFamily: 'var(--font-mono)',
                   color: Math.abs(c.diferencia) < 0.01 ? 'var(--color-primary-dark)' : c.diferencia < 0 ? 'var(--color-danger)' : 'var(--color-info-dark)' }}>
@@ -340,17 +312,17 @@ const CierrePage: React.FC = () => {
           <SectionTitle>Seguridad</SectionTitle>
           <button
             type="button"
-            onClick={() => setShowPinPad(true)}
+            onClick={() => setCambioClave('actual')}
             className="pressable"
             style={{ width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, padding: '11px', minHeight: 48, border: 'none', boxShadow: 'var(--shadow-sm)', borderRadius: 'var(--radius)', background: 'var(--surface-2)', color: 'var(--text)', fontSize: 16, fontWeight: 600, cursor: 'pointer', fontFamily: 'inherit' }}>
-            <LockClosedIcon size={16} color="var(--color-primary)" /> Cambiar clave de dueño
+            <LockClosedIcon size={16} color="var(--marca-texto)" /> Cambiar clave de dueño
           </button>
           <button
             type="button"
             onClick={() => history.push('/ventas/cajeros')}
             className="pressable"
             style={{ width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, padding: '11px', minHeight: 48, marginTop: 8, border: 'none', boxShadow: 'var(--shadow-sm)', borderRadius: 'var(--radius)', background: 'var(--surface-2)', color: 'var(--text)', fontSize: 16, fontWeight: 600, cursor: 'pointer', fontFamily: 'inherit' }}>
-            Gestionar cajeros
+            Empleados
           </button>
           <p style={{ fontSize: 16, color: 'var(--text-3)', marginTop: 8, textAlign: 'center' }}>
             La clave de dueño cuida la caja y las ventas anteriores. Cada empleado entra tocando su nombre y poniendo su clave.
@@ -358,17 +330,23 @@ const CierrePage: React.FC = () => {
         </Card>
       </div>
 
-      {showPinPad && (
+      {cambioClave === 'actual' && (
+        <PinPad key="actual" mode="unlock" titulo="Primero, la clave de ahora" subtitulo="Después vas a poder poner la nueva"
+          onSuccess={async (pin) => { const ok = await tryUnlock(pin); if (ok) setCambioClave('nueva'); return ok; }}
+          onCancel={() => setCambioClave('')} />
+      )}
+      {cambioClave === 'nueva' && (
         <PinPad
+          key="nueva"
           mode="create"
           minimo={6}
           titulo="Nueva clave de dueño"
           onSuccess={async (pin) => {
             const ok = await setPin(pin);
-            if (ok) { setShowPinPad(false); setPinToast(true); }
+            if (ok) { setCambioClave(''); setPinToast(true); }
             return ok;
           }}
-          onCancel={() => setShowPinPad(false)}
+          onCancel={() => setCambioClave('')}
         />
       )}
       <IonToast isOpen={pinToast} onDidDismiss={() => setPinToast(false)} message="Clave actualizada" duration={4500} position="top" color="success" />

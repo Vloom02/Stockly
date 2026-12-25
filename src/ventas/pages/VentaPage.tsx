@@ -7,7 +7,7 @@ import { useHistory, useLocation } from 'react-router-dom';
 import { useStore } from '../../context/StoreContext';
 import { useVentas, formatMoney } from '../context/VentasContext';
 import { useAuth } from '../context/AuthContext';
-import { useEmpleado } from '../context/EmpleadoContext';
+import { useEmpleado, SIN_TURNO } from '../context/EmpleadoContext';
 import { useOwner } from '../context/OwnerContext';
 import { Button, Card, SyncBanner, EmptyState, Opciones } from '../components/ui';
 import {
@@ -30,6 +30,7 @@ import { useAlVolver } from '../../lib/useAlVolver';
 import CheckDibujo from '../components/CheckDibujo';
 import AvisosDevolver from '../components/AvisosDevolver';
 import { BanknotesIcon as IcoBanknotesIcon, CameraIcon as IcoCameraIcon, CreditCardIcon as IcoCreditCardIcon, DevicePhoneMobileIcon as IcoDevicePhoneMobileIcon, QrCodeIcon as IcoQrCodeIcon, UserIcon as IcoUserIcon } from '@heroicons/react/24/outline';
+import CampoCantidad from '../../components/ui/CampoCantidad';
 import { useLectorFisico } from '../../lib/useLectorFisico';
 const payOptions = [
   { key: 'efectivo',     label: 'Efectivo',      Icono: IcoBanknotesIcon },
@@ -81,6 +82,7 @@ const VentaPage: React.FC = () => {
   const [scan, setScan]           = useState('');
   const [query, setQuery]         = useState('');
   const [results, setResults]     = useState<Producto[]>([]);
+  const [sinResultados, setSinResultados] = useState(false);
   const [showConfirm, setConfirm] = useState(false);
   const [metodoPago, setMetodo]   = useState('efectivo');
   const [cliente, setCliente]     = useState('');
@@ -202,9 +204,8 @@ const VentaPage: React.FC = () => {
 
   const handleScan = async (codigo: string) => {
     setTicket(null); // el cliente siguiente ya está pasando sus cosas
-    const r = await escanear(codigo);
-    avisar(r);
-    setScan('');
+    setScan(''); // antes de buscarlo: borrarlo después se comía el principio del código que venía atrás
+    avisar(await escanear(codigo));
     scanRef.current?.focus();
   };
 
@@ -214,14 +215,16 @@ const VentaPage: React.FC = () => {
     setQuery(q);
     const n = ++busquedaN.current;
     const r = q.length >= 2 ? await buscarPorNombre(q) : [];
-    if (n === busquedaN.current) setResults(r);
+    if (n !== busquedaN.current) return;
+    setResults(r);
+    setSinResultados(q.trim().length >= 2 && r.length === 0);
   }, [buscarPorNombre]);
 
   const pickProduct = async (p: Producto) => {
     const r = await agregarProducto(p);
     avisoToque();
     avisar(r);
-    setQuery(''); setResults([]);
+    setQuery(''); setResults([]); setSinResultados(false);
   };
 
   const subtotal = state.cart.reduce((s, c) => s + c.precio * c.qty, 0);
@@ -232,7 +235,7 @@ const VentaPage: React.FC = () => {
   // Carrito vacío = cliente nuevo: el nombre y el descuento del anterior no pasan al siguiente.
   useEffect(() => {
     if (state.cart.length > 0) return;
-    setCliente(''); setDescuento(''); setRecibido(''); setMasOpciones(false);
+    setCliente(''); setDescuento(''); setRecibido(''); setMasOpciones(false); setMetodo('efectivo');
   }, [state.cart.length]);
   const totalItems = state.cart.reduce((s, c) => s + c.qty, 0);
 
@@ -319,12 +322,12 @@ const VentaPage: React.FC = () => {
               <div style={{ fontSize: 18, fontWeight: 800 }}>Cobro de práctica: no se guarda nada</div>
               <div style={{ fontSize: 16, fontWeight: 600 }}>{state.cart.length === 0 ? 'Paso 1 de 3: tocá un producto o buscalo por el nombre.' : 'Paso 2 de 3: tocá el botón Cobrar.'}</div>
             </div>
-            <Button variant="secondary" onClick={() => setPractica(false)} style={{ minHeight: 48 }}>Salir de la práctica</Button>
+            <Button variant="secondary" onClick={() => { setPractica(false); vaciar(); }} style={{ minHeight: 48 }}>Salir de la práctica</Button>
           </div>
         )}
         {/* Header */}
-        <div className="venta-cabecera" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 'var(--space-3)' }}>
-          <div>
+        <div className="venta-cabecera" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10, marginBottom: 'var(--space-3)' }}>
+          <div style={{ flex: '1 1 110px', minWidth: 0 }}>
             <h1 style={{ fontSize: 20, fontWeight: 700 }}>{comercio?.nombre ?? 'Almacén'}</h1>
             {sucursales.length > 1 ? (
               <div style={{ marginTop: 6 }}>
@@ -335,19 +338,11 @@ const VentaPage: React.FC = () => {
             ) : (
               <div style={{ fontSize: 16, color: 'var(--text-2)', marginTop: 2 }}>{sucursalActiva?.nombre}</div>
             )}
-            {cajero && (
-              <button type="button"
-                onClick={async () => { if (await confirmar(`¿Cerrar el turno de ${cajero.nombre}?`, { okText: 'Cerrar turno' })) cerrarTurno(); }}
-                className="pressable"
-                style={{ marginTop: 6, display: 'inline-flex', alignItems: 'center', gap: 6, padding: '6px 14px', minHeight: 44, borderRadius: 'var(--radius-full)', border: '1px solid var(--color-primary-border)', background: 'var(--color-primary-bg)', color: 'var(--color-primary-dark)', fontSize: 16, fontWeight: 600, cursor: 'pointer', fontFamily: 'inherit' }}>
-                <IcoUserIcon width={16} height={16} /> {cajero.nombre} · salir
-              </button>
-            )}
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
             {totalItems > 0 && (
-              <div style={{ position: 'relative' }}>
-                <ShoppingCartIcon size={26} color="var(--color-primary)" />
+              <div style={{ position: 'relative', marginRight: 8 }}>
+                <ShoppingCartIcon size={26} color="var(--marca-texto)" />
                 <span key={totalItems} className="anim-rebote" style={{ position: 'absolute', top: -6, right: -8, background: 'var(--color-danger)', color: '#fff', fontSize: 16, fontWeight: 700, borderRadius: 'var(--radius-full)', padding: '1px 6px', minWidth: 16, textAlign: 'center' }}>{totalItems}</span>
               </div>
             )}
@@ -363,17 +358,24 @@ const VentaPage: React.FC = () => {
               <BanknotesIcon size={22} /> Caja
             </button>
           </div>
+          {cajero && (
+            <button type="button"
+              onClick={async () => { if (await confirmar(`¿Salir del turno de ${cajero.nombre}?${cajero.admin || cajero.id === SIN_TURNO.id ? '' : ' La caja queda sin cerrar: si volvés a entrar hoy, seguís en el mismo turno.'}`, { okText: 'Salir' })) cerrarTurno(); }}
+              className="pressable"
+              style={{ whiteSpace: 'nowrap', display: 'inline-flex', alignItems: 'center', gap: 6, padding: '6px 14px', minHeight: 44, borderRadius: 'var(--radius-full)', border: '1px solid var(--color-primary-border)', background: 'var(--color-primary-bg)', color: 'var(--color-primary-dark)', fontSize: 16, fontWeight: 600, cursor: 'pointer', fontFamily: 'inherit' }}>
+              <IcoUserIcon width={16} height={16} /> {cajero.nombre} · salir
+            </button>
+          )}
         </div>
 
         <div className="venta-col-buscar">
         <AvisosDevolver />
         {/* Scanner: lector físico / tipeo + botón de cámara */}
         <Card variant="bordered" style={{ padding: '10px 14px', display: 'flex', alignItems: 'center', gap: 10, marginBottom: 10 }}>
-          <span style={{ width: 9, height: 9, borderRadius: '50%', background: 'var(--color-primary)', flexShrink: 0 }} />
           <input className="campo" ref={scanRef} value={scan} onChange={e => setScan(e.target.value)}
             onKeyDown={e => { if (e.key === 'Enter' && scan.trim()) handleScan(scan.trim()); }}
             placeholder="Escaneá el código" autoComplete="off" spellCheck={false} aria-label="Código de barras"
-            style={{ flex: 1, minWidth: 0, minHeight: 44, border: 'none', outline: 'none', fontSize: 18, fontFamily: 'var(--font-sans)', color: 'var(--text)' }} />
+            style={{ flex: 1, minWidth: 0, minHeight: 48, padding: '0 12px', borderRadius: 'var(--radius)', outline: 'none', fontSize: 18, fontFamily: 'var(--font-sans)', color: 'var(--text)' }} />
           <button onClick={() => setShowScanner(true)} aria-label="Escanear con la cámara" className="pressable boton-marca"
             style={{ flexShrink: 0, width: 56, height: 48, borderRadius: 'var(--radius)', border: 'none', cursor: 'pointer', fontSize: 24, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
             <IcoCameraIcon width={26} height={26} />
@@ -393,9 +395,16 @@ const VentaPage: React.FC = () => {
               <MagnifyingGlass size={18} color="var(--text-3)" />
             </span>
             <input className="campo" value={query} onChange={e => handleSearch(e.target.value)} placeholder="Buscar por nombre..."
+              // El lector físico con el cursor acá: escribe el código y aprieta Enter.
+              onKeyDown={e => { const c = query.trim(); if (e.key === 'Enter' && /^\d{6,}$/.test(c)) { handleSearch(''); handleScan(c); } }}
               aria-label="Buscar producto por nombre"
               style={{ width: '100%', minHeight: 56, padding: '14px 14px 14px 40px', fontSize: 18, color: 'var(--text)', borderRadius: 'var(--radius)', outline: 'none' }} />
           </div>
+          {sinResultados && (
+            <p role="status" style={{ fontSize: 16, color: 'var(--text-2)', margin: '8px 2px 0' }}>
+              No hay ningún producto con "{query.trim()}". Probá con otra palabra{/^\d+$/.test(query.trim()) ? '' : ' o cobralo como monto suelto'}.
+            </p>
+          )}
           {results.length > 0 && (
             <div style={{ position: 'absolute', top: '100%', left: 0, right: 0, zIndex: 60, background: 'var(--surface)', borderRadius: 'var(--radius)', boxShadow: 'var(--shadow-md)', overflow: 'hidden', marginTop: 4 }}>
               {results.map(p => (
@@ -477,15 +486,14 @@ const VentaPage: React.FC = () => {
                       <span style={{ color: 'var(--color-danger)', fontWeight: 600 }}> · vendés {item.qty - item.stockDisponible} de más</span>
                     )}
                   </div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  {/* En un celular de 360 entra justo; con letra más grande "Quitar" baja (antes quedaba cortado). */}
+                  <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
                     <button aria-label={`Restar uno a ${item.nombre}`} onClick={() => item.qty > 1 ? setQty(item.productoId, item.qty - 1) : quitarLinea(item)} className="pressable" style={{ width: 48, height: 48, flexShrink: 0, border: '1px solid var(--border)', borderRadius: 'var(--radius-sm)', background: 'none', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text)' }}><MinusIcon size={24} /></button>
-                    <input className="campo" type="number" inputMode="numeric" value={item.qty} aria-label={`Cantidad de ${item.nombre}`}
-                      onChange={e => { const v = parseInt(e.target.value); if (v > 0) setQty(item.productoId, v); /* vacío mientras escribe: no lo saca */ }}
-                      onFocus={e => e.target.select()}
-                      style={{ width: 60, height: 48, fontSize: 20, fontWeight: 700, textAlign: 'center', borderRadius: 'var(--radius-sm)', padding: '4px 2px', color: 'var(--text)', outline: 'none' }} />
+                    <CampoCantidad valor={String(item.qty)} largo={4} aria-label={`Cantidad de ${item.nombre}`} alLeerCodigo={handleScan}
+                      alCambiar={t => { if (Number(t) > 0) setQty(item.productoId, Number(t)); /* vacío mientras escribe: no lo saca */ }}
+                      style={{ width: 56, height: 48, fontSize: 20, fontWeight: 700, textAlign: 'center', borderRadius: 'var(--radius-sm)', padding: '4px 2px', color: 'var(--text)', outline: 'none' }} />
                     <button aria-label={`Sumar uno a ${item.nombre}`} onClick={() => setQty(item.productoId, item.qty + 1)} className="pressable" style={{ width: 48, height: 48, flexShrink: 0, border: '1px solid var(--border)', borderRadius: 'var(--radius-sm)', background: 'none', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--color-primary-dark)' }}><PlusIcon size={24} /></button>
-                    <span style={{ flex: 1 }} />
-                    <button aria-label={`Quitar ${item.nombre} del carrito`} onClick={() => quitarLinea(item)} className="pressable" style={{ height: 48, padding: '0 14px', flexShrink: 0, border: '1px solid var(--color-danger-border)', borderRadius: 'var(--radius-sm)', background: 'none', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 6, color: 'var(--color-danger)', fontSize: 16, fontWeight: 600, fontFamily: 'inherit' }}><XMarkIcon size={20} /> Quitar</button>
+                    <button aria-label={`Quitar ${item.nombre} del carrito`} onClick={() => quitarLinea(item)} className="pressable" style={{ marginLeft: 'auto', height: 48, padding: '0 10px', flexShrink: 0, border: '1px solid var(--color-danger-border)', borderRadius: 'var(--radius-sm)', background: 'none', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 4, color: 'var(--color-danger)', fontSize: 16, fontWeight: 600, fontFamily: 'inherit' }}><XMarkIcon size={20} /> Quitar</button>
                   </div>
                 </div>
               ))}
@@ -545,11 +553,12 @@ const VentaPage: React.FC = () => {
 
             {/* Método de pago */}
             <label style={{ fontSize: 16, fontWeight: 600, color: 'var(--text)', display: 'block', marginBottom: 8 }}>¿Cómo paga?</label>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2,1fr)', gap: 10, marginBottom: 16 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 10, marginBottom: 16 }}>
               {payOptions.map(o => (
-                <button key={o.key} onClick={() => setMetodo(o.key)} aria-pressed={metodoPago === o.key}
-                  style={{ minHeight: 60, padding: 10, border: metodoPago === o.key ? '3px solid var(--color-primary)' : '2px solid transparent', boxShadow: 'var(--shadow-sm)', borderRadius: 'var(--radius)', background: metodoPago === o.key ? 'var(--color-primary-bg)' : 'var(--surface)', color: metodoPago === o.key ? 'var(--color-primary-dark)' : 'var(--text)', cursor: 'pointer', fontSize: 17, fontWeight: 700, fontFamily: 'inherit' }}>
-                  <span style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8 }}><o.Icono width={24} height={24} />{o.label}</span>
+                <button key={o.key} type="button" onClick={() => setMetodo(o.key)} aria-pressed={metodoPago === o.key}
+                  className={metodoPago === o.key ? 'boton-marca' : 'boton-blanco'}
+                  style={{ minHeight: 60, padding: '10px 4px', border: 'none', borderRadius: 'var(--radius)', cursor: 'pointer', fontSize: 17, fontWeight: 700, fontFamily: 'inherit' }}>
+                  <span style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'center', gap: '2px 6px' }}><o.Icono width={24} height={24} />{o.label}</span>
                 </button>
               ))}
             </div>
@@ -561,8 +570,9 @@ const VentaPage: React.FC = () => {
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3,1fr)', gap: 8, marginBottom: 8 }}>
                   {/* "Justo" primero (lo más común) y después los redondeos que le siguen a ESTE total. */}
                   {[total, ...billetesSugeridos(total)].map(v => (
-                    <button key={v} onClick={() => setRecibido(String(v))} aria-pressed={recibido === String(v)}
-                      style={{ minHeight: 52, padding: '8px 6px', border: recibido === String(v) ? '3px solid var(--color-primary)' : '2px solid transparent', boxShadow: 'var(--shadow-sm)', borderRadius: 'var(--radius)', background: recibido === String(v) ? 'var(--color-primary-bg)' : 'var(--surface)', color: 'var(--text)', cursor: 'pointer', fontSize: 17, fontWeight: 700, fontFamily: 'inherit' }}>
+                    <button key={v} type="button" onClick={() => setRecibido(String(v))} aria-pressed={recibido === String(v)}
+                      className={recibido === String(v) ? 'boton-marca' : 'boton-blanco'}
+                      style={{ minHeight: 52, padding: '8px 6px', border: 'none', borderRadius: 'var(--radius)', cursor: 'pointer', fontSize: 17, fontWeight: 700, fontFamily: 'inherit' }}>
                       {v === total ? 'Justo' : formatMoney(v)}
                     </button>
                   ))}

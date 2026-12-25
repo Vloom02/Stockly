@@ -21,7 +21,7 @@ import { elegirYSubirFoto } from '../lib/fotos';
 import { supabase } from '../lib/supabase';
 import { formatearMoneda } from '../context/StoreContext';
 
-import { parseMonto } from '../lib/numeros';
+import { parseMonto, leerUnidades, MAX_UNIDADES, MAX_PLATA } from '../lib/numeros';
 import { useLectorFisico } from '../lib/useLectorFisico';
 interface RouteParams { id?: string; }
 
@@ -88,6 +88,8 @@ const ProductoForm: React.FC = () => {
 
   const handleGuardar = async () => {
     if (guardando) return; // anti doble-tap: evita crear dos veces
+    // Borrado desde otro equipo con la ficha abierta: guardar creaba otro igual.
+    if (productoId && !productoExistente) { setToast({ show: true, msg: 'Este producto ya no está: se borró desde otro equipo.' }); return; }
     // Errores al lado de cada campo, en palabras simples y diciendo cómo arreglarlo.
     const err: Record<string, string> = {};
     if (!nombre.trim()) err.nombre = 'Escribí el nombre del producto.';
@@ -106,7 +108,12 @@ const ProductoForm: React.FC = () => {
     if (!precio.trim()) err.precio = 'Poné el precio de venta, por ejemplo 1.500';
     else if (Number.isNaN(precioNum)) err.precio = 'Escribí solo el número, por ejemplo 1.500';
     else if (precioNum <= 0) err.precio = 'El precio tiene que ser mayor que 0';
-    if (costo.trim() && Number.isNaN(parseMonto(costo))) err.costo = 'Escribí solo el número, por ejemplo 900';
+    else if (precioNum > MAX_PLATA) err.precio = 'Es demasiado grande. ¿Se leyó un código de barras?';
+    const minimo = stockMinimo.trim() ? leerUnidades(stockMinimo) : 0;
+    if (!(minimo >= 0 && minimo <= MAX_UNIDADES)) err.minimo = 'Escribí un número, por ejemplo 6 (0 = sin aviso)';
+    const aviso = diasAviso.trim() ? leerUnidades(diasAviso) : 7;
+    if (!(aviso >= 0 && aviso <= 3650)) err.aviso = 'Escribí cuántos días antes, por ejemplo 15';
+    if (costo.trim() && !(parseMonto(costo) >= 0 && parseMonto(costo) <= MAX_PLATA)) err.costo = 'Escribí solo el número, por ejemplo 900';
     setErrores(err);
     if (Object.keys(err).length) return;
     const datos = {
@@ -115,9 +122,9 @@ const ProductoForm: React.FC = () => {
       categoria: categoria.trim() || 'Sin categoría',
       precio: precioNum,
       proveedor: proveedor.trim() || undefined,
-      stockMinimo: Math.max(0, parseInt(stockMinimo, 10) || 0),
+      stockMinimo: minimo,
       costo: costo.trim() ? Math.max(0, parseMonto(costo)) : undefined,
-      diasAvisoDefault: parseInt(diasAviso, 10) || 7,
+      diasAvisoDefault: aviso,
     };
     setGuardando(true);
     try {
@@ -145,7 +152,7 @@ const ProductoForm: React.FC = () => {
       }
     } catch (e) {
       console.warn('[foto]', e);
-      setToast({ show: true, msg: 'No se pudo subir la foto. Probá de nuevo con internet.' });
+      setToast({ show: true, msg: (e as Error)?.message || 'No se pudo subir la foto. Probá de nuevo con internet.' }); // dice si falta el permiso de la cámara
     }
     setSubiendoFoto(false);
   };
@@ -191,7 +198,7 @@ const ProductoForm: React.FC = () => {
                 placeholder="Opcional"
                 leftIcon={<QrCodeIcon width={18} height={18} />}
                 rightAddon={
-                  <Button variant="primary" size="md" onClick={() => setShowScanner(true)}
+                  <Button variant="primary" size="md" onClick={() => setShowScanner(true)} aria-label="Escanear el código"
                     icon={<QrCodeIcon width={18} height={18} />} style={{ padding: '0 14px' }} />
                 }
               />
@@ -208,12 +215,12 @@ const ProductoForm: React.FC = () => {
               <Input value={proveedor} onChange={e => setProveedor(e.target.value)} placeholder="Opcional" />
             </Field>
 
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 200px), 1fr))', gap: 12 }}>
               <Field label="Precio de venta ($)" error={errores.precio}>
                 <Input value={precio} onChange={e => { setPrecio(e.target.value); setErrores(x => ({ ...x, precio: '' })); }} inputMode="decimal" />
               </Field>
-              <Field label="Avisar antes de vencer" hint="Días de anticipación">
-                <Input value={diasAviso} onChange={e => setDiasAviso(e.target.value)} inputMode="numeric" />
+              <Field label="Avisar antes de vencer (días)" error={errores.aviso}>
+                <Input value={diasAviso} onChange={e => { setDiasAviso(e.target.value); setErrores(x => ({ ...x, aviso: '' })); }} inputMode="numeric" />
               </Field>
             </div>
 
@@ -231,8 +238,8 @@ const ProductoForm: React.FC = () => {
               );
             })()}
 
-            <Field label="Stock mínimo" hint="Avisa para reponer si el total queda por debajo (0 = sin aviso)">
-              <Input value={stockMinimo} onChange={e => setStockMinimo(e.target.value)} inputMode="numeric" />
+            <Field label="Stock mínimo" hint="Avisa para reponer si el total queda por debajo (0 = sin aviso)" error={errores.minimo}>
+              <Input value={stockMinimo} onChange={e => { setStockMinimo(e.target.value); setErrores(x => ({ ...x, minimo: '' })); }} inputMode="numeric" />
             </Field>
 
             {productoExistente && (
@@ -394,7 +401,7 @@ export const Header: React.FC<{ title: string; onBack: () => void; action?: Reac
         }}>
         <ArrowLeftIcon width={22} height={22} aria-hidden="true" /> Volver
       </button>
-      <h1 style={{ fontSize: 20, fontWeight: 700, flex: 1, minWidth: 160, letterSpacing: '-0.02em' }}>{title}</h1>
+      <h1 style={{ fontSize: 22, fontWeight: 800, flex: 1, minWidth: 100, letterSpacing: '-0.02em' }}>{title}</h1>
       {action}
     </header>
   );

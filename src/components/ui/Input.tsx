@@ -98,31 +98,6 @@ export const Input: React.FC<InputProps> = ({ leftIcon, rightAddon, style, ...pr
   );
 };
 
-// ─── Select ──────────────────────────────────────────────────────────
-interface SelectProps extends React.SelectHTMLAttributes<HTMLSelectElement> {
-  children: React.ReactNode;
-}
-
-export const Select: React.FC<SelectProps> = ({ children, style, ...props }) => (
-  <select
-    {...props}
-    id={useCampoId(props.id)}
-    className={conCampo(props.className)}
-    style={{
-      ...baseFieldStyle,
-      paddingRight: 32,
-      backgroundImage: `url("data:image/svg+xml;charset=US-ASCII,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' fill='none' stroke='%2364748b' stroke-width='2'%3E%3Cpath d='M3 4.5l3 3 3-3'/%3E%3C/svg%3E")`,
-      backgroundRepeat: 'no-repeat',
-      backgroundPosition: 'right 12px center',
-      appearance: 'none',
-      cursor: 'pointer',
-      ...style,
-    }}
-  >
-    {children}
-  </select>
-);
-
 // ─── Textarea ────────────────────────────────────────────────────────
 export const Textarea: React.FC<React.TextareaHTMLAttributes<HTMLTextAreaElement>> = ({ style, ...props }) => (
   <textarea
@@ -152,19 +127,19 @@ export const Opciones: React.FC<{
 }> = ({ opciones, valor, onChange, columnas = 2, etiqueta }) => (
   // "Tacto": riel hundido; la opción elegida se levanta (blanca, con sombra y borde de marca).
   <div role="radiogroup" aria-label={etiqueta}
-    style={{ display: 'grid', gridTemplateColumns: `repeat(${columnas}, minmax(0, 1fr))`, gap: 5,
-      padding: 5, borderRadius: 'var(--radius-lg)', background: 'var(--campo-bg)', boxShadow: 'var(--hundido)' }}>
+    style={{ display: 'grid', gridTemplateColumns: `repeat(${columnas}, minmax(0, 1fr))`, gap: 4,
+      padding: 4, borderRadius: 'var(--radius-lg)', background: 'var(--campo-bg)', boxShadow: 'var(--hundido)' }}>
     {opciones.map((o, i) => {
       const sel = o.valor === valor;
       return (
         <button key={o.valor} type="button" role="radio" aria-checked={sel} onClick={() => onChange(o.valor)}
           className="pressable anim-entrar" style={{
-            '--i': i, minHeight: 48, padding: '8px 10px', borderRadius: 'var(--radius)',
+            '--i': i, minHeight: 48, padding: '8px 4px', borderRadius: 'var(--radius)',
             border: sel ? '2px solid var(--brand-500)' : '2px solid transparent',
             background: sel ? 'var(--surface)' : 'transparent', boxShadow: sel ? 'var(--shadow-sm)' : 'none',
-            color: sel ? 'var(--brand-700)' : 'var(--text-2)',
+            color: sel ? 'var(--marca-texto)' : 'var(--text-2)',
             fontSize: 16, fontWeight: sel ? 800 : 700, cursor: 'pointer', fontFamily: 'inherit',
-            overflowWrap: 'anywhere',
+            overflowWrap: 'anywhere', hyphens: 'auto',
           } as React.CSSProperties}>
           {o.etiqueta}
         </button>

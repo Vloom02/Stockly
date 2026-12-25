@@ -13,6 +13,7 @@ import { PlusIcon, KeyIcon, UserIcon } from '../components/ui/icons';
 import PinPad from '../components/PinPad';
 import BotonVolver from '../components/BotonVolver';
 import { useConfirm } from '../../lib/useConfirm';
+import { paraBuscar } from '../../lib/texto';
 
 const CLAVE_VALIDA = /^\d{4,6}$/; // 4 a 6 números: se ingresa en el teclado numérico del inicio de turno
 
@@ -38,10 +39,12 @@ const CajerosPage: React.FC = () => {
   const agregar = async () => {
     if (!comercio || !nombre.trim() || !CLAVE_VALIDA.test(pass)) { aviso('Poné el nombre y una clave de 4 a 6 números', false); return; }
     // Las ventas y los cierres quedan a nombre del empleado: dos con el mismo nombre se mezclarían.
-    if (empleados.some(e => e.nombre.trim().toLowerCase() === nombre.trim().toLowerCase())) {
+    if (empleados.some(e => paraBuscar(e.nombre) === paraBuscar(nombre))) {
       aviso(`Ya hay un empleado que se llama ${nombre.trim()}. Agregale el apellido o una inicial.`, false);
       return;
     }
+    const repetido = empleados.find(e => e.legajo.trim() === legajo.trim());
+    if (repetido) { aviso(`El número ${repetido.legajo} ya es de ${repetido.nombre}. Poné otro o dejalo vacío.`, false); return; }
     setSaving(true);
     const { error } = await supabase.rpc('guardar_empleado_venta', {
       p: { comercio_id: comercio.id, legajo: legajo.trim() || proximoLegajo(), nombre: nombre.trim(), pass },
@@ -82,8 +85,7 @@ const CajerosPage: React.FC = () => {
   return (
     <IonContent style={{ '--background': 'var(--bg)' } as React.CSSProperties}>
       <div style={{ padding: 'var(--space-4)', maxWidth: 520, margin: '0 auto', paddingBottom: 'calc(96px + var(--sab,env(safe-area-inset-bottom)))' }}>
-        <BotonVolver a="/config" />
-        <h1 style={{ fontSize: 24, fontWeight: 700, marginBottom: 4 }}>Empleados</h1>
+        <BotonVolver a="/config" titulo="Empleados" />
         <p style={{ fontSize: 16, color: 'var(--text-2)', marginBottom: 14, lineHeight: 1.5 }}>
           Para usar la app, cada uno toca su nombre y pone su clave. Lo que vende queda a su nombre y no ve precios, reportes ni ajustes del dueño.
         </p>
@@ -93,7 +95,7 @@ const CajerosPage: React.FC = () => {
           <div style={{ fontSize: 17, fontWeight: 700, marginBottom: 10 }}>Agregar empleado</div>
           <Input label="Nombre" value={nombre} onChange={setNombre} placeholder="Ej: Juan" />
           <Input label="Clave (4 a 6 números)" value={pass} onChange={v => setPass(v.replace(/\D/g, '').slice(0, 6))} type="password" inputMode="numeric" placeholder="Ej: 1234" />
-          <Input label="Número de empleado (opcional)" value={legajo} onChange={setLegajo} placeholder={`Si lo dejás vacío: ${proximoLegajo()}`} />
+          <Input label="Número de empleado (opcional)" value={legajo} onChange={setLegajo} maxLength={10} placeholder={`Si lo dejás vacío: ${proximoLegajo()}`} />
           <Button fullWidth size="lg" onClick={agregar} loading={saving} disabled={!nombre.trim() || !CLAVE_VALIDA.test(pass)} style={{ marginTop: 8 }}>
             <PlusIcon size={20} /> Agregar
           </Button>

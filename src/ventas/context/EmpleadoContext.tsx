@@ -3,20 +3,23 @@
 // El cajero inicia su turno → queda como "empleado activo" y sus ventas se
 // atribuyen a él. Distinto de los empleados de Stockly (que son cuentas).
 // ═══════════════════════════════════════════════════════════════════════════
-import React, { createContext, useContext, useState, useEffect, ReactNode, useCallback } from 'react';
+import { hora24 } from '../../lib/vencimientos';
+import React, { createContext, useContext, useState, useEffect, useRef, ReactNode, useCallback } from 'react';
 import { supabase } from '../lib/supabase';
 import { useAuth } from './AuthContext';
 import { useAuth as useAuthStockly } from '../../context/AuthContext';
 import { useOwner } from './OwnerContext';
 import { openDB, getLocalSetting, setLocalSetting } from '../lib/outbox';
 import { guardarCredencialOffline, verificarCredencialOffline, clavePorLegajo } from '../lib/authOffline';
-import { borrarHuella, CLAVE_HUELLA_DUENO } from '../lib/huella';
+import { borrarHuella, claveHuellaCajero, CLAVE_HUELLA_DUENO } from '../lib/huella';
+import { inicioDeTurno } from '../lib/caja';
 
 export interface EmpleadoVenta { id: string; legajo: string; nombre: string; activo?: boolean; }
 export interface CajeroActivo { id: string; legajo: string; nombre: string; admin?: boolean; desde?: number; }
 
 const KEY = 'cajero-activo';
 const KEY_LISTA = 'empleados-cache';
+const KEY_ABIERTOS = 'turnos-abiertos'; // id del empleado → desde cuándo, hasta que cierra la caja
 const KEY_ACTIVIDAD = 'ventas:ultima-actividad-dueno';
 /** Sin internet y sin clave guardada nadie queda trabado: se atiende "sin turno", solo vendiendo. */
 export const SIN_TURNO: CajeroActivo = { id: 'sin-turno', legajo: '—', nombre: 'Sin turno' };
@@ -29,7 +32,8 @@ interface Ctx {
   iniciarTurno: (legajo: string, pass: string) => Promise<string | null>; // null=ok, string=error
   entrarComoAdmin: (nombre?: string) => void;
   entrarSinTurno: () => void;
-  cerrarTurno: () => void;
+  /** `cajaCerrada`: además de salir, termina el turno (la próxima entrada empieza uno nuevo). */
+  cerrarTurno: (cajaCerrada?: boolean) => void;
   recargar: () => Promise<void>;
 }
 
@@ -91,17 +95,38 @@ export const EmpleadoProvider: React.FC<{ children: ReactNode }> = ({ children }
     openDB().then(() => setLocalSetting(KEY, c ? JSON.stringify(c) : '')).catch(() => {});
   };
 
+  const leerAbiertos = async (): Promise<Record<string, number>> => {
+    await openDB();
+    try { return JSON.parse((await getLocalSetting(KEY_ABIERTOS)) || '{}'); } catch { return {}; }
+  };
+  const empezarTurno = useCallback(async (e: { id: string; legajo: string; nombre: string }, conInternet = false) => {
+    let desde = Date.now();
+    try {
+      const abiertos = await leerAbiertos();
+      const ahora = desde;
+      desde = inicioDeTurno(abiertos[e.id], ahora);
+      // Si mientras tanto cerró la caja en otro equipo, ese turno ya terminó: seguirlo contaba dos veces lo ya cerrado.
+      if (comercio && conInternet && desde < ahora) {
+        const { data } = await supabase.from('ventas_cierres').select('id').eq('comercio_id', comercio.id)
+          .eq('cajero_legajo', e.legajo).gt('hasta', new Date(desde).toISOString()).limit(1);
+        if (data?.length) desde = ahora;
+      }
+      await setLocalSetting(KEY_ABIERTOS, JSON.stringify({ ...abiertos, [e.id]: desde }));
+    } catch { /* sin almacenamiento: turno nuevo */ }
+    const c: CajeroActivo = { ...e, desde };
+    setCajero(c); persistir(c);
+  }, [comercio]);
+
   // Sin conexión: verificar contra la cache local (PBKDF2, 72 h desde el
   // último login online de ESE legajo). Ver lib/authOffline.ts.
   const iniciarTurnoOffline = useCallback(async (legajo: string, pass: string): Promise<string | null> => {
     const { ok, extra, bloqueadoHasta } = await verificarCredencialOffline(clavePorLegajo(legajo), pass);
     const e = extra as { id?: string; legajo?: string; nombre?: string } | undefined;
-    if (bloqueadoHasta) return `Muchos intentos. Esperá hasta las ${new Date(bloqueadoHasta).toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' })}.`;
+    if (bloqueadoHasta) return `Muchos intentos. Esperá hasta las ${hora24(new Date(bloqueadoHasta))}.`;
     if (!ok || !e?.id) return 'Sin internet no se puede comprobar: esa clave no es, o hace más de 3 días que no entrás con internet.';
-    const c: CajeroActivo = { id: e.id, legajo: e.legajo!, nombre: e.nombre!, desde: Date.now() };
-    setCajero(c); persistir(c);
+    await empezarTurno({ id: e.id, legajo: e.legajo!, nombre: e.nombre! });
     return null;
-  }, []);
+  }, [empezarTurno]);
 
   const iniciarTurno = useCallback(async (legajo: string, pass: string): Promise<string | null> => {
     if (!comercio) return 'Sin comercio';
@@ -112,22 +137,31 @@ export const EmpleadoProvider: React.FC<{ children: ReactNode }> = ({ children }
       if (error) return iniciarTurnoOffline(legajo, pass); // error de red, no de credenciales
       const r = data as { ok?: boolean; id?: string; legajo?: string; nombre?: string };
       if (!r?.ok) return 'Esa clave no es. Si te equivocás muchas veces seguidas, se traba unos minutos.';
-      const c: CajeroActivo = { id: r.id!, legajo: r.legajo!, nombre: r.nombre!, desde: Date.now() };
-      setCajero(c); persistir(c);
+      await empezarTurno({ id: r.id!, legajo: r.legajo!, nombre: r.nombre! }, true);
       // Renovar el fallback offline de este legajo (72 h).
       guardarCredencialOffline(clavePorLegajo(legajo), pass, { id: r.id, legajo: r.legajo, nombre: r.nombre });
       return null;
     } catch {
       return iniciarTurnoOffline(legajo, pass);
     }
-  }, [comercio, iniciarTurnoOffline]);
+  }, [comercio, iniciarTurnoOffline, empezarTurno]);
 
   const entrarComoAdmin = useCallback((nombre = 'Administrador') => {
     const c: CajeroActivo = { id: 'admin', legajo: '—', nombre, admin: true, desde: Date.now() };
     setCajero(c); persistir(c);
   }, []);
 
-  const cerrarTurno = useCallback(() => { setCajero(null); persistir(null); }, []);
+  const cajeroRef = useRef(cajero);
+  cajeroRef.current = cajero;
+  const cerrarTurno = useCallback((cajaCerrada = false) => {
+    const id = cajeroRef.current?.id;
+    if (cajaCerrada && id) {
+      leerAbiertos().then(({ [id]: _, ...resto }) => setLocalSetting(KEY_ABIERTOS, JSON.stringify(resto))).catch(() => {});
+    }
+    setCajero(null); persistir(null);
+    window.history.replaceState(null, '', '/'); // el que sigue no cae en la pantalla del anterior ("Cerrar caja")
+    void recargar(); // un empleado nuevo o dado de baja desde otro equipo se ve sin reabrir la app
+  }, [recargar]);
 
   const entrarSinTurno = useCallback(() => {
     const c = { ...SIN_TURNO, desde: Date.now() };
@@ -173,9 +207,15 @@ export const EmpleadoProvider: React.FC<{ children: ReactNode }> = ({ children }
   // Turno de un empleado: el modo dueño se cierra, así no hereda el PIN que el dueño dejó abierto.
   useEffect(() => { if (cajero && !cajero.admin) lock(); }, [cajero, lock]);
 
-  const hayEmpleados = empleados.some(e => e.activo !== false);
-  // Android no distingue de quién es el dedo: con empleados, la huella de un cajero abría el modo dueño.
-  useEffect(() => { if (hayEmpleados) borrarHuella(CLAVE_HUELLA_DUENO).catch(() => {}); }, [hayEmpleados]);
+  const activos = empleados.filter(e => e.activo !== false);
+  const hayEmpleados = activos.length > 0;
+  // Android no distingue de quién es el dedo: con empleados, la huella de un cajero abría el modo dueño. Y con dos o más,
+  // cualquiera entraba con el nombre de otro y las ventas (y lo que faltara) quedaban a su cargo.
+  const legajosConDudas = activos.length > 1 ? activos.map(e => e.legajo).join('|') : '';
+  useEffect(() => {
+    if (hayEmpleados) void borrarHuella(CLAVE_HUELLA_DUENO);
+    if (legajosConDudas) for (const l of legajosConDudas.split('|')) void borrarHuella(claveHuellaCajero(l));
+  }, [hayEmpleados, legajosConDudas]);
 
   return (
     <C.Provider value={{ cajero, empleados, hayEmpleados, cargando, iniciarTurno, entrarComoAdmin, entrarSinTurno, cerrarTurno, recargar }}>

@@ -52,8 +52,17 @@ function proximaHora(h: number): Date {
 
 // Umbrales configurables (mismos defaults que StoreContext).
 function umbrales(): UmbralesVencimiento {
-  const n = (k: string, def: number) => parseInt(getSetting(PREFIX + k, String(def)), 10) || def;
+  const n = (k: string, def: number) => { const v = parseInt(getSetting(PREFIX + k, String(def)), 10); return Number.isFinite(v) ? v : def; }; // 0 vale
   return { critico: n('umbral-critico', 7), urgente: n('umbral-urgente', 30), aviso: n('umbral-aviso', 60) };
+}
+
+/** Pide el permiso si hace falta. false = el celular no deja mostrar avisos (en el navegador no aplica). */
+export async function permisoDeAvisos(): Promise<boolean> {
+  if (Capacitor.getPlatform() !== 'android') return true;
+  try {
+    if ((await LocalNotifications.checkPermissions()).display === 'granted') return true;
+    return (await LocalNotifications.requestPermissions()).display === 'granted';
+  } catch { return true; } // no se pudo saber: no se le echa la culpa al permiso
 }
 
 /**
@@ -95,7 +104,10 @@ export async function sincronizarNotificaciones(lotes: LoteConProducto[]): Promi
 
       if (relevantes.length === 0) continue;
 
-      const vencidos = relevantes.filter(x => x.nivel === 'vencido').length;
+      // Productos, no compras: un yogur con 3 compras vencidas decía "3 productos".
+      const productos = (xs: typeof relevantes) => new Set(xs.map(x => x.lote.productoId)).size;
+      const vencidos = productos(relevantes.filter(x => x.nivel === 'vencido'));
+      const porVencer = productos(relevantes);
       const top = relevantes.slice(0, 3).map(x => `• ${x.lote.productoNombre} — ${textoVence(x.dias)}`);
       const resto = relevantes.length - Math.min(3, relevantes.length);
       if (resto > 0) top.push(`…y ${resto} más`);
@@ -104,7 +116,7 @@ export async function sincronizarNotificaciones(lotes: LoteConProducto[]): Promi
         id: NOTIF_ID + d,
         title: vencidos > 0
           ? `⚠️ ${vencidos} producto${vencidos !== 1 ? 's' : ''} vencido${vencidos !== 1 ? 's' : ''}`
-          : `${relevantes.length} producto${relevantes.length !== 1 ? 's' : ''} por vencer`,
+          : `${porVencer} producto${porVencer !== 1 ? 's' : ''} por vencer`,
         body: top.join('\n'),
         largeBody: top.join('\n'),
         summaryText: 'Vencimientos',

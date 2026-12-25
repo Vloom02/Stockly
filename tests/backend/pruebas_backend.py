@@ -8,6 +8,7 @@ carrera y el panel de soporte.
 Uso:  python -I pruebas_backend.py         (con `supabase start` corriendo)
 Las contraseñas de prueba se generan una vez y quedan en usuarios-prueba.json.
 """
+import datetime
 import json
 import os
 import secrets
@@ -603,6 +604,53 @@ def main():
     caso('las estadísticas suman en el servidor', s == 200 and len(r.get('por_hora', [])) == 24 and sum(r['por_hora']) == r['ventas'] and r['ventas'] > 0, f'{s} {str(r)[:200]}')
     s, r = http('POST', '/rest/v1/rpc/estadisticas_ventas', tok_v, {'p_comercio': comercio, 'p_dias': 30})
     caso('otro comercio no ve las estadísticas ajenas', s >= 400, f'{s} {r}')
+
+    print('\n── P) Migración 21: cuarta auditoría')
+    leg21 = 'M21' + secrets.token_hex(2).upper()
+    clave21 = f'/rest/v1/auth_intentos?comercio_id=eq.{com_dev}&clave=eq.legajo:{leg21}&select=fallos,bloqueado_hasta'
+    s, emp21 = http('POST', '/rest/v1/rpc/guardar_empleado_venta', tok_v, {'p': {'comercio_id': com_dev, 'legajo': leg21, 'nombre': 'Prueba ' + leg21, 'pass': '4321'}})
+    # Pedir el resultado con otro formato hacía fallar la respuesta después de comprobar la clave: decía si era la buena y no contaba.
+    dentro = 'to_jsonb-%3Epgrst_scalar-%3E%3Eok'
+    trucos = [('?select=pgrst_scalar:pgrst_scalar-%3E%3Eok::int', {}), (f'?select=x:{dentro}::int', {'Accept': 'text/csv'}),
+              (f'?{dentro}=eq.true', {'Accept': 'application/vnd.pgrst.object+json'}), (f'?order={dentro}', {})]
+    rs = [[http('POST', '/rest/v1/rpc/verificar_empleado_venta' + q, tok_v, {'p': {'comercio_id': com_dev, 'legajo': leg21, 'pass': c}}, h)
+           for c in ('0000', '4321')] for q, h in trucos]
+    caso('no se puede probar claves sin que cuente el intento',
+         all(a == b and a[0] >= 400 and 'no permitida' in json.dumps(a[1]) for a, b in rs), f'{rs}')
+    for _i in range(5):
+        http('POST', '/rest/v1/rpc/verificar_empleado_venta', tok_v, {'p': {'comercio_id': com_dev, 'legajo': leg21, 'pass': 'mal'}})
+    _, bl = sql_service('GET', clave21)
+    http('POST', '/rest/v1/rpc/guardar_empleado_venta', tok_v, {'p': {'id': emp21['id'], 'comercio_id': com_dev, 'legajo': leg21, 'nombre': 'Prueba ' + leg21, 'pass': '9876'}})
+    s, r = http('POST', '/rest/v1/rpc/verificar_empleado_venta', tok_v, {'p': {'comercio_id': com_dev, 'legajo': leg21, 'pass': '9876'}})
+    caso('con la clave nueva, el empleado bloqueado entra enseguida', bl and bl[0]['bloqueado_hasta'] and s == 200 and r['ok'], f'{bl} {s} {r}')
+    s, r = http('POST', '/rest/v1/rpc/guardar_empleado_venta', tok_v, {'p': {'comercio_id': com_dev, 'legajo': leg21, 'nombre': 'Otro', 'pass': '1111'}})
+    caso('dos empleados no pueden tener el mismo número', s >= 400 and 'ya existe' in json.dumps(r), f'{s} {r}')
+    http('POST', '/rest/v1/rpc/baja_empleado_venta', tok_v, {'p': {'id': emp21['id'], 'comercio_id': com_dev}})
+
+    s, r = http('POST', '/rest/v1/rpc/registrar_venta', tok_d, {'p': {
+        'id': str(uuid.uuid4()), 'comercio_id': comercio, 'sucursal_id': sucursal, 'metodo_pago': 'efectivo',
+        'items': [{'producto_id': None, 'nombre': 'Varios', 'cantidad': 1, 'precio': 'NaN'}]}})
+    caso('una venta con un precio que no es número se rechaza', s >= 400 and 'precio' in json.dumps(r), f'{s} {r}')
+
+    # Vendido ayer sin internet, sube hoy: sale de lo que vencía ayer (ayer todavía servía), no de la compra fresca.
+    p21, viejo, fresco, v21 = (str(uuid.uuid4()) for _ in range(4))
+    ayer = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=-3))) - datetime.timedelta(days=1)
+    http('POST', '/rest/v1/productos', tok_d, {'id': p21, 'comercio_id': comercio, 'nombre': 'Pan M21', 'categoria': 'Panadería', 'precio': 100})
+    http('POST', '/rest/v1/lotes', tok_d, [
+        {'id': viejo, 'comercio_id': comercio, 'producto_id': p21, 'sucursal_id': sucursal, 'cantidad': 5, 'fecha_vencimiento': ayer.date().isoformat()},
+        {'id': fresco, 'comercio_id': comercio, 'producto_id': p21, 'sucursal_id': sucursal, 'cantidad': 5, 'fecha_vencimiento': (ayer + datetime.timedelta(days=30)).date().isoformat()}])
+    venta21 = {'p': {'id': v21, 'comercio_id': comercio, 'sucursal_id': sucursal, 'metodo_pago': 'efectivo', 'fecha': ayer.isoformat(),
+                     'items': [{'producto_id': p21, 'nombre': 'Pan M21', 'cantidad': 2, 'precio': 100}]}}
+    http('POST', '/rest/v1/rpc/registrar_venta', tok_d, venta21)
+    _, l21 = http('GET', f'/rest/v1/lotes?id=in.({viejo},{fresco})&select=id,cantidad', tok_d)
+    c21 = {x['id']: x['cantidad'] for x in l21 or []}
+    caso('la venta de ayer que sube hoy sale de lo que vencía ayer', c21 == {viejo: 3, fresco: 5}, f'{c21}')
+
+    # Se cortó la respuesta de la anulación: el reintento también dice cuánta plata devolver.
+    anular = {'p': {'venta_id': v21, 'comercio_id': comercio, 'usuario': 'Marta'}}
+    _, a1 = http('POST', '/rest/v1/rpc/anular_venta', tok_d, anular)
+    _, a2 = http('POST', '/rest/v1/rpc/anular_venta', tok_d, anular)
+    caso('el reintento de una anulación también dice cuánto devolver', a1['devuelto'] == 200 and a2['duplicada'] and a2['devuelto'] == 200, f'{a1} {a2}')
 
     # Cupo de claves por comercio.
     respuestas = [http('POST', '/rest/v1/rpc/verificar_empleado_venta', tok_v, {'p': {'comercio_id': com_dev, 'legajo': f'C{n}', 'pass': 'x'}})[0] for n in range(32)]

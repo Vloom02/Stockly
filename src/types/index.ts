@@ -120,7 +120,6 @@ export interface LoteConProducto extends Lote {
   valorLote: number;
 }
 
-export type FiltroEstado = 'todos' | 'vencidos' | 'urgentes' | 'ok';
 
 // ─── Analytics ────────────────────────────────────────────────────────────
 export interface PerdidaMensual {
@@ -143,8 +142,3 @@ export interface DiaVencimiento {
   unidades: number;
   nivelPeor: NivelAlerta;
 }
-
-export type SettingKey =
-  | 'sucursal-activa'
-  | 'theme'
-  | 'onboarding-visto';

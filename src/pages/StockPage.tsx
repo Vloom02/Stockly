@@ -11,6 +11,7 @@ import {
 } from '../context/StoreContext';
 import { ProductoConLotes, NivelAlerta, LoteConProducto } from '../types';
 import { sugerirLiquidacion } from '../lib/liquidacion';
+import { paraBuscar } from '../lib/texto';
 import Card from '../components/ui/Card';
 import { NivelBadge } from '../components/ui/Badge';
 import Button from '../components/ui/Button';
@@ -46,12 +47,14 @@ const StockPage: React.FC = () => {
   const [filtro, setFiltro] = useState<Filtro>('todos');
   const location = useLocation();
   useEffect(() => {
+    if (location.pathname !== '/stock' || !location.search) return;
     const q = new URLSearchParams(location.search);
     const nivel = q.get('nivel') as Filtro | null;
-    if (nivel) setFiltro(nivel);
-    else setFiltro(f => (f === 'pronto' ? 'todos' : f)); // 'pronto' no tiene chip: no dejarlo invisible
+    // Se llega tocando un aviso: que se vea eso, sin lo que haya quedado buscado o filtrado de antes.
+    if (nivel) { setFiltro(nivel); setBusqueda(''); setFiltroProveedor('todos'); }
     if (q.get('vista') === 'lotes') setVista('lotes');
-  }, [location.search]);
+    history.replace('/stock'); // ya se aplicó: si queda, tocar otra vez el mismo aviso no hacía nada
+  }, [location.pathname, location.search, history]);
   const [filtroProveedor, setFiltroProveedor] = useState<string>('todos');
   const [verProveedores, setVerProveedores] = useState(false);
 
@@ -70,20 +73,21 @@ const StockPage: React.FC = () => {
   const buscado = useDeferredValue(busqueda);
   const productosFiltrados = useMemo(() => {
     if (vista !== 'productos') return [];
-    const q = buscado.trim().toLowerCase();
+    const q = paraBuscar(buscado);
     return productos.filter(p => {
-      const mb = !q || p.producto.nombre.toLowerCase().includes(q) || (p.producto.codigoBarras?.includes(buscado.trim()));
+      const mb = !q || paraBuscar(p.producto.nombre).includes(q) || (p.producto.codigoBarras?.includes(buscado.trim()));
       const mf = filtro === 'negativo' ? p.cantidadTotal < 0 : coincideNivel(filtro, p.nivelPeor);
       const mp = filtroProveedor === 'todos' || (p.producto.proveedor?.trim() ?? '') === filtroProveedor;
       return mb && mf && mp;
     }).sort((a, b) => ordenNivel(a.nivelPeor) - ordenNivel(b.nivelPeor));
   }, [vista, productos, buscado, filtro, filtroProveedor]);
 
+  const codigoDe = useMemo(() => new Map(productos.map(p => [p.producto.id, p.producto.codigoBarras ?? ''])), [productos]);
   const lotesFiltrados = useMemo(() => {
     if (vista !== 'lotes') return [];
-    const q = buscado.trim().toLowerCase();
+    const q = paraBuscar(buscado);
     return lotes.filter(l => {
-      const mb = !q || l.productoNombre.toLowerCase().includes(q) || (l.numeroLote?.toLowerCase().includes(q));
+      const mb = !q || paraBuscar(l.productoNombre).includes(q) || paraBuscar(l.numeroLote).includes(q) || codigoDe.get(l.productoId)?.includes(buscado.trim());
       const mf = filtro === 'negativo' ? l.cantidad < 0 : l.cantidad > 0 && coincideNivel(filtro, l.nivelAlerta);
       const mp = filtroProveedor === 'todos' || (l.productoProveedor?.trim() ?? '') === filtroProveedor;
       return mb && mf && mp;
@@ -91,7 +95,7 @@ const StockPage: React.FC = () => {
       const d = ordenNivel(a.nivelAlerta) - ordenNivel(b.nivelAlerta);
       return d !== 0 ? d : a.fechaVencimiento < b.fechaVencimiento ? -1 : a.fechaVencimiento > b.fechaVencimiento ? 1 : 0;
     });
-  }, [vista, lotes, buscado, filtro, filtroProveedor]);
+  }, [vista, lotes, buscado, filtro, filtroProveedor, codigoDe]);
 
   // Sin nada cargado no es "Sin resultados": o está bajando lo del servidor (equipo nuevo) o todavía no hay mercadería.
   const sinNada = productos.length === 0;
@@ -132,7 +136,7 @@ const StockPage: React.FC = () => {
               style={{
                 display: 'flex', alignItems: 'center', gap: 6, padding: '8px 14px',
                 borderRadius: 'var(--radius-full)', border: '1px solid var(--brand-200)',
-                background: 'var(--brand-50)', color: 'var(--brand-700)',
+                background: 'var(--marca-suave)', color: 'var(--marca-texto)',
                 fontSize: 16, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit', minHeight: 44,
               }}>
               Subir precios
@@ -170,9 +174,9 @@ const StockPage: React.FC = () => {
                     </button>
                   )}
                   <button className="boton-marca" type="button" onClick={() => setShowScanner(true)}
-                    title="Escanear código de barras"
+                    title="Escanear código de barras" aria-label="Escanear código de barras"
                     style={{ border: '1px solid var(--brand-500)',
-                      borderRadius: 'var(--radius)', padding: '0 12px', cursor: 'pointer', display: 'flex', alignItems: 'center',
+                      borderRadius: 'var(--radius)', padding: '0 12px', minWidth: 48, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center',
                     }}>
                     <QrCodeIcon width={18} height={18} />
                   </button>
@@ -214,6 +218,7 @@ const StockPage: React.FC = () => {
                 {f === 'todos' ? 'Todos' : etiquetaNivel(f)}
               </FilterChip>
             ))}
+            {filtro === 'pronto' && <FilterChip activo onClick={() => setFiltro('todos')}>Vencen pronto</FilterChip>}
             {(enNegativo > 0 || filtro === 'negativo') && (
               <FilterChip activo={filtro === 'negativo'} nivel="vencido" onClick={() => setFiltro('negativo')}>
                 Vendido sin stock ({enNegativo})
@@ -283,7 +288,7 @@ const StockPage: React.FC = () => {
 // ─── Subcomponentes ─────────────────────────────────────────────────────
 const SegBtn: React.FC<{ activa: boolean; onClick: () => void; icon: React.ReactNode; children: React.ReactNode }> =
   ({ activa, onClick, icon, children }) => (
-    <button type="button" onClick={onClick}
+    <button type="button" onClick={onClick} aria-pressed={activa}
       style={{
         flex: 1, padding: '9px 12px', minHeight: 48, border: 'none',
         background: activa ? 'var(--surface)' : 'transparent',
@@ -300,9 +305,9 @@ const SegBtn: React.FC<{ activa: boolean; onClick: () => void; icon: React.React
 
 const FilterChip: React.FC<{ activo: boolean; nivel?: NivelAlerta; onClick: () => void; children: React.ReactNode }> =
   ({ activo, nivel, onClick, children }) => (
-    <button type="button" onClick={onClick}
+    <button type="button" onClick={onClick} aria-pressed={activo}
       style={{
-        padding: '6px 16px', minHeight: 44, fontSize: 16, borderRadius: 'var(--radius-full)',
+        padding: '6px 16px', minHeight: 48, fontSize: 16, borderRadius: 'var(--radius-full)',
         border: '1px solid ' + (activo ? 'var(--brand-500)' : 'var(--border)'),
         background: activo ? 'var(--brand-500)' : 'var(--surface)',
         color: activo ? '#fff' : 'var(--text-2)',

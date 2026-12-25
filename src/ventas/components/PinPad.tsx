@@ -71,7 +71,7 @@ const PinPad: React.FC<Props> = ({ mode, titulo: tituloProp, subtitulo: subtitul
     setBusy(true);
     const ok = await onSuccess(pin);
     setBusy(false);
-    if (ok !== true) { setError(typeof ok === 'string' ? ok : 'Clave incorrecta'); setPin(''); }
+    if (ok !== true) { setError(typeof ok === 'string' ? ok : 'Esa clave no es. Si te equivocás varias veces seguidas, se traba unos minutos.'); setPin(''); }
   };
 
   const dots = Math.max(current.length, 0);
@@ -90,7 +90,7 @@ const PinPad: React.FC<Props> = ({ mode, titulo: tituloProp, subtitulo: subtitul
   return createPortal(
     <div role="dialog" aria-modal="true" aria-label={titulo} style={{ position: 'fixed', inset: 0, zIndex: 20000, background: 'var(--bg)', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'safe center', overflowY: 'auto', padding: 24, paddingTop: 'calc(24px + env(safe-area-inset-top))', paddingBottom: 'calc(24px + env(safe-area-inset-bottom))' }}>
       <div style={{ width: 56, height: 56, borderRadius: 'var(--radius-full)', background: 'var(--color-primary-bg)', display: 'flex', alignItems: 'center', justifyContent: 'center', marginBottom: 16 }}>
-        <LockClosedIcon size={28} color="var(--color-primary)" />
+        <LockClosedIcon size={28} color="var(--marca-texto)" />
       </div>
       <h2 style={{ fontSize: 22, fontWeight: 700, marginBottom: 4, textAlign: 'center' }}>{titulo}</h2>
       <p style={{ fontSize: 16, color: 'var(--text-2)', marginBottom: 24, textAlign: 'center', maxWidth: 290, lineHeight: 1.5 }}>{subtitulo}</p>

@@ -8,7 +8,7 @@ import {
 import { haptic } from '../utils/haptics';
 import { useAuth } from './AuthContext';
 import {
-  abrirDB, guardarYEncolar, getMeta, setMeta, limpiarTodoLocal, podarMovimientos,
+  abrirDB, guardarYEncolar, getMeta, setMeta, limpiarTodoLocal, apartarColas, reponerColas, podarMovimientos,
   cargarProductos, cargarLotes, cargarSucursales, cargarMovimientos,
   obtenerPendientes, obtenerBloqueados, reintentarBloqueados,
 } from '../lib/localDb';
@@ -34,10 +34,12 @@ export function setSetting(k: string, v: string): void {
 
 /** Ajustes avisa que cambiaron los umbrales o descuentos: los niveles se recalculan. */
 export const EVENTO_UMBRALES = 'stockly:umbrales';
-export const UMBRAL_AVISO = () => parseInt(getSetting('umbral-aviso', '60'), 10) || 60;
-export const UMBRAL_URGENTE = () => parseInt(getSetting('umbral-urgente', '30'), 10) || 30;
-export const UMBRAL_CRITICO = () => parseInt(getSetting('umbral-critico', '7'), 10) || 7;
-export const DIAS_AVISO_DEFAULT = () => parseInt(getSetting('dias-aviso-default', '15'), 10) || 15;
+// 0 es un valor válido ("avisame recién cuando vence"): con `|| 7` volvía solo al de fábrica.
+const diasGuardados = (k: string, def: number) => { const n = parseInt(getSetting(k, String(def)), 10); return Number.isFinite(n) && n >= 0 ? n : def; };
+export const UMBRAL_AVISO = () => diasGuardados('umbral-aviso', 60);
+export const UMBRAL_URGENTE = () => diasGuardados('umbral-urgente', 30);
+export const UMBRAL_CRITICO = () => diasGuardados('umbral-critico', 7);
+export const DIAS_AVISO_DEFAULT = () => diasGuardados('dias-aviso-default', 15);
 export const CATEGORIAS = () =>
   getSetting('categorias', 'Lácteos\nBebidas\nAlmacén\nLimpieza\nMedicamentos\nFiambres\nPanadería\nSnacks\nOtros')
     .split('\n').map(c => c.trim()).filter(Boolean);
@@ -103,7 +105,10 @@ function camposCambiados(antes: object | undefined, ahora: object, campos: strin
   const a = (antes ?? {}) as Record<string, unknown>, b = ahora as Record<string, unknown>;
   return Object.fromEntries(campos.filter(k => (a[k] ?? null) !== (b[k] ?? null)).map(k => [k, b[k] ?? null]));
 }
-
+/** El registro de ahora con solo lo que la persona cambió. Guardar el formulario entero dejaba en este equipo el precio
+ *  viejo si otro lo había cambiado con la ficha abierta, y la caja lo cobraba. */
+const conParche = <T extends object>(actual: T, parche: Record<string, unknown>): T =>
+  ({ ...actual, ...Object.fromEntries(Object.entries(parche).map(([k, v]) => [k, v ?? undefined])) });
 
 // ─── Estado ─────────────────────────────────────────────────────────────────
 interface State {
@@ -288,9 +293,10 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
   const sucursalActivaRef = useRef('');
   sucursalActivaRef.current = state.sucursalActivaId;
   const aplicarCambios = useCallback(async (cambios: CambiosBajados) => {
-    if (sinCambios(cambios)) return;
     // Se leen junto con los lotes: si una venta acaba de subir, sale de la cola y entra a los lotes a la vez.
+    // Aunque no haya bajado nada: una venta que tardó en confirmarse se veía restada dos veces hasta el próximo cambio.
     setVendidoSinSubir(await leerUnidadesPendientes(sucursalActivaRef.current).catch(() => new Map<string, number>()));
+    if (sinCambios(cambios)) return;
     dispatch({ type: 'APLICAR_CAMBIOS', cambios });
   }, []);
   const sincronizarYRecargar = useCallback(async (id: string) => {
@@ -298,6 +304,12 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     const res = await sincronizar(id, c => { void aplicarCambios(c); });
     if (res.cambios) await aplicarCambios(res.cambios);
     await refrescarPendientes();
+    // Toda sincronización, no solo la manual: Ajustes mostraba "la última vez que se subió" de hace días, o un error ya
+    // resuelto. La hora se mueve cada 5 minutos: redibujar toda la app en cada pasada no lo vale.
+    const e = estadoNubeRef.current;
+    if (res.error !== e.ultimoError || (!res.error && Date.now() - Date.parse(e.ultimaSyncOk ?? '1970-01-01') > 300000)) {
+      setEstadoNube({ configurado: supabaseConfigurado, ultimoError: res.error, ultimaSyncOk: res.error ? e.ultimaSyncOk : new Date().toISOString() });
+    }
     return res;
   }, [refrescarPendientes, aplicarCambios]);
 
@@ -316,8 +328,12 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       // Lo guardado en el equipo es de una sola cuenta. Si la sesión se cortó sola y entra otra, veía los productos de
       // la anterior y su cola se subía dentro del comercio nuevo.
       const deQuien = await getMeta('comercio-datos');
-      if (deQuien && deQuien !== comercioId) await limpiarTodoLocal().catch(() => { /* */ });
+      if (deQuien && deQuien !== comercioId) {
+        const aSalvo = await apartarColas(deQuien); // lo que esa cuenta no llegó a subir vuelve cuando entre de nuevo
+        await limpiarTodoLocal(!aSalvo).catch(() => { /* */ });
+      }
       if (deQuien !== comercioId) await setMeta('comercio-datos', comercioId);
+      await reponerColas(comercioId).catch(e => console.warn('No se pudo reponer lo apartado', e));
       await recargarLocal();   // mostrar lo local YA (instantáneo)
       await refrescarPendientes();
       // Una vez por día, en segundo plano: los movimientos viejos ya están en el servidor.
@@ -383,15 +399,7 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     sincronizandoRef.current = true;
     setSincronizando(true);
     try {
-      const res = await sincronizarYRecargar(comercioId);
-      // Solo si cambia el error: la hora de la última sincronización sola no vale redibujar toda la app.
-      if (res.error !== estadoNubeRef.current.ultimoError || !estadoNubeRef.current.ultimaSyncOk) {
-        setEstadoNube({
-          configurado: supabaseConfigurado,
-          ultimoError: res.error,
-          ultimaSyncOk: res.error ? estadoNubeRef.current.ultimaSyncOk : new Date().toISOString(),
-        });
-      }
+      await sincronizarYRecargar(comercioId);
     } finally {
       if (--enVuelo.current === 0) {
         sincronizandoRef.current = false;
@@ -432,9 +440,10 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       ...p, id: crypto.randomUUID(), comercioId,
       fechaCreacion: hoyISO(), activo: true,
     };
-    await guardarYEncolar('productos', prod, { tabla: 'productos', operacion: 'insert', registroId: prod.id!, payload: prod });
+    // El alta y su movimiento, en una sola transacción: si la app se corta, queda todo o nada.
+    await registrarMovimiento({ productoId: prod.id!, sucursalId: state.sucursalActivaId, tipo: 'creacion', cantidad: 0, cantidadAnterior: 0, cantidadNueva: 0, notas: `Producto "${p.nombre}" creado` },
+      false, { filas: [['productos', prod]], items: [{ tabla: 'productos', operacion: 'insert', registroId: prod.id!, payload: prod }] });
     dispatch({ type: 'UPSERT_PRODUCTO', producto: prod });
-    await registrarMovimiento({ productoId: prod.id!, sucursalId: state.sucursalActivaId, tipo: 'creacion', cantidad: 0, cantidadAnterior: 0, cantidadNueva: 0, notas: `Producto "${p.nombre}" creado` });
     sincronizarAhora();
     return prod.id!;
   }, [comercioId, state.sucursalActivaId, registrarMovimiento, sincronizarAhora]);
@@ -443,11 +452,13 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
   // la categoría no le vuelve el precio atrás.
   const updateProducto = useCallback(async (p: Producto, original?: Producto) => {
     // Solo los campos que cambiaron: si otro equipo cambió otro campo del mismo producto, no se lo pisa.
-    const parche = camposCambiados(original ?? state.productos.find(x => x.id === p.id), p, CAMPOS_PRODUCTO);
+    const actual = state.productos.find(x => x.id === p.id);
+    const parche = camposCambiados(original ?? actual, p, CAMPOS_PRODUCTO);
     if (Object.keys(parche).length > 0) {
-      await guardarYEncolar('productos', p, { tabla: 'productos', operacion: 'update', registroId: p.id!, payload: parche });
+      const nuevo = conParche(actual ?? p, parche);
+      await guardarYEncolar('productos', nuevo, { tabla: 'productos', operacion: 'update', registroId: p.id!, payload: parche });
+      dispatch({ type: 'UPSERT_PRODUCTO', producto: nuevo });
     }
-    dispatch({ type: 'UPSERT_PRODUCTO', producto: p });
     await refrescarPendientes();
     sincronizarAhora();
   }, [state.productos, refrescarPendientes, sincronizarAhora]);
@@ -468,19 +479,20 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       ...l, id: crypto.randomUUID(), comercioId,
       fechaIngreso: hoyISO(), retirado: false,
     };
-    await guardarYEncolar('lotes', lote, { tabla: 'lotes', operacion: 'insert', registroId: lote.id!, payload: lote });
+    await registrarMovimiento({ loteId: lote.id, productoId: l.productoId, sucursalId: l.sucursalId, tipo: 'ingreso', cantidad: l.cantidad, cantidadAnterior: 0, cantidadNueva: l.cantidad, notas: `Ingreso de ${l.cantidad} unid.` },
+      false, { filas: [['lotes', lote]], items: [{ tabla: 'lotes', operacion: 'insert', registroId: lote.id!, payload: lote }] });
     dispatch({ type: 'UPSERT_LOTE', lote });
     haptic.success();
-    await registrarMovimiento({ loteId: lote.id, productoId: l.productoId, sucursalId: l.sucursalId, tipo: 'ingreso', cantidad: l.cantidad, cantidadAnterior: 0, cantidadNueva: l.cantidad, notas: `Ingreso de ${l.cantidad} unid.` });
     sincronizarAhora();
     return lote.id!;
   }, [comercioId, registrarMovimiento, sincronizarAhora]);
 
-  const updateLote = useCallback(async (l: Lote, original?: Lote) => {
-    const anterior = state.lotes.find(x => x.id === l.id);
-    const diff = l.cantidad - (anterior?.cantidad || 0);
+  const updateLote = useCallback(async (pedido: Lote, original?: Lote) => {
+    const anterior = state.lotes.find(x => x.id === pedido.id);
+    const diff = pedido.cantidad - (anterior?.cantidad || 0);
     // Solo lo que cambió: si solo cambió la cantidad no se sube la fila (pisaba una fecha corregida en otro equipo).
-    const parche = camposCambiados(original ?? anterior, l, CAMPOS_LOTE);
+    const parche = camposCambiados(original ?? anterior, pedido, CAMPOS_LOTE);
+    const l: Lote = { ...conParche(anterior ?? pedido, parche), cantidad: pedido.cantidad };
     const cambio = Object.keys(parche).length > 0
       ? [{ tabla: 'lotes' as const, operacion: 'update' as const, registroId: l.id!, payload: parche }] : [];
     // El ajuste, el lote y su cambio en una sola transacción: si la app se corta, queda todo o nada.
@@ -545,14 +557,9 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     await guardarYEncolar('sucursales', suc, { tabla: 'sucursales', operacion: 'insert', registroId: suc.id!, payload: suc });
     dispatch({ type: 'UPSERT_SUCURSAL', sucursal: suc });
     await refrescarPendientes();
-    // Sincronizar en segundo plano SIN recargar el estado completo de inmediato
-    // (recargar pisaría la sucursal recién creada si el put aún no se commiteó).
-    // El sync periódico de 30s ya la subirá y bajará de forma consistente.
-    if (navigator.onLine && comercioId) {
-      sincronizar(comercioId).then(() => refrescarPendientes()).catch(() => { /* */ });
-    }
+    sincronizarAhora();
     return suc.id!;
-  }, [comercioId, refrescarPendientes]);
+  }, [comercioId, refrescarPendientes, sincronizarAhora]);
 
   const updateSucursal = useCallback(async (s: Sucursal) => {
     // Solo lo que cambió: renombrar sin internet un local que otro equipo borró lo revivía.
@@ -718,12 +725,14 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
 
   // ─── Backup ────────────────────────────────────────────────────────────
   const exportarBackup = useCallback((): string => {
+    // Lo vendido sin stock y lo de productos borrados no se puede recuperar: iba a la copia y después daba "no se pudieron leer".
+    const activos = new Set(state.productos.map(p => p.id));
     return JSON.stringify({
       version: 1,
       comercioId,
       exportadoEl: new Date().toISOString(),
       productos: state.productos,
-      lotes: state.lotes,
+      lotes: state.lotes.filter(l => l.cantidad >= 0 && activos.has(l.productoId)),
       sucursales: state.sucursales,
       movimientos: state.movimientos,
     }, null, 2);

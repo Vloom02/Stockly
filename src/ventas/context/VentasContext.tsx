@@ -2,7 +2,8 @@
 // Estado de ventas con FEFO. La venta descuenta stock real de lotes.
 // ═══════════════════════════════════════════════════════════════════════════
 import React, { createContext, useContext, useReducer, useEffect, useCallback, useMemo, useRef, ReactNode } from 'react';
-import { formatearPlata } from '../../lib/numeros';
+import { formatearPlata, MAX_PLATA } from '../../lib/numeros';
+import { paraBuscar } from '../../lib/texto';
 import { Producto, CartItem, OutboxItem } from '../types';
 import { useAuth } from './AuthContext';
 import {
@@ -21,7 +22,8 @@ import { getAll as stockGetAll, ItemOutbox } from '../../lib/localDb';
  *  cajero, aunque la mercadería estaba. */
 async function productosSinSubir(): Promise<Set<string>> {
   try {
-    const altas = (await stockGetAll<ItemOutbox>('outbox')).filter(i => i.operacion === 'insert');
+    // Una carga rechazada (en cuarentena) no sube sola: si contara, las ventas de ese producto no se mandaban nunca.
+    const altas = (await stockGetAll<ItemOutbox>('outbox')).filter(i => i.operacion === 'insert' && !(i.tabla === 'lotes' && i.bloqueado));
     return new Set([
       ...altas.filter(i => i.tabla === 'productos').map(i => i.registroId),
       ...altas.filter(i => i.tabla === 'lotes').map(i => i.payload?.productoId as string),
@@ -42,7 +44,6 @@ interface VentasState {
   bloqueados: number; // ventas que el servidor rechazó (cuarentena): no se mandan solas
   avisos: AvisoDevolver[]; // plata para devolverle a un cliente (cobros que resultaron estar pagados)
   isOnline: boolean;
-  loading: boolean;
 }
 
 type Action =
@@ -53,7 +54,7 @@ type Action =
   | { type: 'SET_OUTBOX'; payload: number }
   | { type: 'SET_BLOQUEADOS'; payload: number }
   | { type: 'SET_ONLINE'; payload: boolean }
-  | { type: 'SET_LOADING'; payload: boolean }
+  | { type: 'PRECIOS'; precios: Map<string | undefined, number> }
   | { type: 'SET_AVISOS'; payload: AvisoDevolver[] }
   | { type: 'RESTAR_VENDIDO'; vendido: CartItem[] };
 
@@ -77,7 +78,11 @@ export function reducer(s: VentasState, a: Action): VentasState {
     case 'SET_OUTBOX': return a.payload === s.outboxLen ? s : { ...s, outboxLen: a.payload };
     case 'SET_BLOQUEADOS': return a.payload === s.bloqueados ? s : { ...s, bloqueados: a.payload };
     case 'SET_ONLINE': return { ...s, isOnline: a.payload };
-    case 'SET_LOADING': return { ...s, loading: a.payload };
+    // El precio cambió con el producto ya en el carrito (o es un carrito guardado de ayer): se cobra el de ahora.
+    case 'PRECIOS': {
+      const nuevo = (c: CartItem) => a.precios.get(c.productoId) ?? c.precio;
+      return s.cart.some(c => nuevo(c) !== c.precio) ? { ...s, cart: s.cart.map(c => ({ ...c, precio: nuevo(c) })) } : s;
+    }
     case 'SET_AVISOS': return { ...s, avisos: a.payload };
     // Solo lo que se vendió: lo escaneado mientras se guardaba la venta (con señal floja, hasta 8 s) es del cliente
     // siguiente, y antes se borraba del carrito sin cobrarse.
@@ -118,7 +123,7 @@ interface VentasCtx {
 
 const Ctx = createContext<VentasCtx | undefined>(undefined);
 
-const init: VentasState = { cart: [], outboxLen: 0, bloqueados: 0, avisos: [], isOnline: navigator.onLine, loading: true };
+const init: VentasState = { cart: [], outboxLen: 0, bloqueados: 0, avisos: [], isOnline: navigator.onLine };
 
 export const VentasProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
   const { comercio, sucursalActiva, miembro } = useAuth();
@@ -146,6 +151,10 @@ export const VentasProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     try { localStorage.setItem(CLAVE_CARRITO, JSON.stringify({ comercioId: comercio.id, cart: state.cart })); } catch { /* sin espacio: sigue en memoria */ }
   }, [state.cart, comercio]);
 
+  useEffect(() => {
+    if (comercio && stock.productos.length > 0) dispatch({ type: 'PRECIOS', precios: new Map(stock.productos.map(p => [p.id, p.precio])) });
+  }, [stock.productos, comercio]);
+
   const doFlush = useCallback(async () => {
     if ((await productosSinSubir()).size > 0) await sincronizarAhora(); // primero que suban los productos y lotes nuevos
     const n = await flushOutbox(await productosSinSubir());
@@ -165,7 +174,6 @@ export const VentasProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       dispatch({ type: 'SET_OUTBOX', payload: out.length });
       dispatch({ type: 'SET_BLOQUEADOS', payload: out.filter(i => i.bloqueado).length });
       dispatch({ type: 'SET_AVISOS', payload: await leerAvisosDevolver() });
-      dispatch({ type: 'SET_LOADING', payload: false });
       if (navigator.onLine) doFlush();
     })();
     const onOnline  = () => { dispatch({ type: 'SET_ONLINE', payload: true }); doFlush(); };
@@ -263,8 +271,8 @@ export const VentasProvider: React.FC<{ children: ReactNode }> = ({ children }) 
 
   const buscarPorNombre = useCallback(async (q: string) => {
     if (!comercio || q.length < 2) return [];
-    const t = q.toLowerCase();
-    const locales = catalogoRef.current.filter(p => p.nombre.toLowerCase().includes(t)).slice(0, 8).map(p => aProductoVenta(p, comercio.id));
+    const t = paraBuscar(q);
+    const locales = catalogoRef.current.filter(p => paraBuscar(p.nombre).includes(t)).slice(0, 8).map(p => aProductoVenta(p, comercio.id));
     if (locales.length > 0 || !navigator.onLine) return locales;
     return buscarProductosPorNombre(comercio.id, q).catch(() => []);
   }, [comercio]);
@@ -279,6 +287,7 @@ export const VentasProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   // Venta rápida: agrega una línea de monto libre (sin producto ni stock).
   const agregarMontoLibre = useCallback((monto: number, nombre = 'Venta rápida') => {
     if (!(monto > 0)) return { ok: false, msg: 'Poné un monto mayor que 0' };
+    if (monto > MAX_PLATA) return { ok: false, msg: 'Ese monto es demasiado grande. ¿Se leyó un código de barras?' };
     dispatch({
       type: 'ADD_ITEM',
       payload: { productoId: `libre-${uuid()}`, nombre, codigoBarras: '', precio: Math.round(monto * 100) / 100, qty: 1, stockDisponible: 1 },

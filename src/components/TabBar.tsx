@@ -94,7 +94,7 @@ const TabBar: React.FC = () => {
             aria-current={active ? 'page' : undefined}
             style={{
               position: 'relative', background: 'none', border: 'none', padding: 0, cursor: 'pointer',
-              display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 3,
+              display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 1,
               color: active && !t.fab ? 'var(--text-on-brand)' : active ? 'var(--marca-texto)' : 'var(--text-2)',
               fontFamily: 'inherit', fontSize: 14, letterSpacing: '-0.01em', fontWeight: active ? 800 : 700, minWidth: 0,
             }}
@@ -107,7 +107,7 @@ const TabBar: React.FC = () => {
             ) : (
               <span key={active ? 'on' : 'off'} className={active ? 'anim-rebote' : undefined} style={{ display: 'flex', alignItems: 'center', height: 34 }}><Ico width={24} height={24} /></span>
             )}
-            <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: '100%' }}>{t.label}</span>
+            <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: '100%', lineHeight: 1.25 }}>{t.label}</span>
           </button>
         );
       })}

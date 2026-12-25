@@ -8,7 +8,7 @@ import {
 } from '@heroicons/react/24/outline';
 import {
   useStore, useSincronizando, formatearMoneda, formatearFecha, textoEstado,
-  colorNivel, etiquetaNivel, ordenNivel, descuentoConfig,
+  colorNivel, ordenNivel, descuentoConfig, UMBRAL_CRITICO, UMBRAL_URGENTE,
 } from '../context/StoreContext';
 import { sugerirLiquidacion } from '../lib/liquidacion';
 import { LoteConProducto, NivelAlerta } from '../types';
@@ -49,13 +49,13 @@ const DashboardPage: React.FC = () => {
   const paraReponer = useMemo(() =>
     productosConLotes()
       .filter(p => (p.producto.stockMinimo ?? 0) > 0 && p.cantidadTotal < (p.producto.stockMinimo ?? 0))
-      .sort((a, b) => a.cantidadTotal - b.cantidadTotal)
-      .slice(0, 5),
+      .sort((a, b) => a.cantidadTotal - b.cantidadTotal),
   [productosConLotes]);
 
   const enRiesgo = useMemo(() => {
     return lotes
-      .filter(l => l.nivelAlerta !== 'ok')
+      // Sin lo vencido: la lista dice "Vendé esto primero" y arrancaba con lo que ya no se puede vender (va en el aviso de arriba).
+      .filter(l => l.nivelAlerta === 'critico' || l.nivelAlerta === 'urgente')
       .sort((a, b) => {
         const dn = ordenNivel(a.nivelAlerta) - ordenNivel(b.nivelAlerta);
         if (dn !== 0) return dn;
@@ -101,24 +101,7 @@ const DashboardPage: React.FC = () => {
               </button>
             </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
-              <Logo size={38} showText />
-              {(() => {
-                // Estado real del stock en un chip (antes un sello torcido estilo libro).
-                // Productos, igual que el aviso de abajo: con compras, decía "107 vencidos" al lado de "103 productos vencidos".
-                const estado = productosPorNivel.vencidos > 0
-                  ? { txt: `${productosPorNivel.vencidos} vencido${productosPorNivel.vencidos > 1 ? 's' : ''}`, nivel: 'vencido' }
-                  : (res.lotesCriticos + res.lotesUrgentes) > 0
-                    ? { txt: 'Revisar', nivel: 'urgente' }
-                    : { txt: 'Al día', nivel: 'ok' };
-                return (
-                  <span key={estado.txt} className="anim-pop" style={{
-                    background: `var(--level-${estado.nivel}-bg)`, color: `var(--level-${estado.nivel}-fg)`,
-                    borderRadius: 'var(--radius-full)', padding: '7px 14px', fontWeight: 800, fontSize: 16,
-                  }}>{estado.txt}</span>
-                );
-              })()}
-            </div>
+            <Logo size={38} showText />
           </header>
 
           <SyncBanner />
@@ -213,15 +196,16 @@ const DashboardPage: React.FC = () => {
               </div>
             </div>}
 
-            <NivelChip nivel="vencido" cantidad={res.lotesVencidos} />
-            <NivelChip nivel="critico" cantidad={res.lotesCriticos} />
-          </div>
-
-          {/* ─── Fila de niveles restantes ────────────────────────────── */}
-          <div className="lista-animada" style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 10, marginBottom: 20 }}>
-            <NivelChip nivel="urgente" cantidad={res.lotesUrgentes} />
-            <NivelChip nivel="aviso" cantidad={res.lotesAviso} />
-            <NivelChip nivel="ok" cantidad={res.lotesOk} />
+            {/* Una lista con palabras en vez de cinco tarjetas con "Crítico" y "Urgente", que no decían cuánto falta. Son
+                compras (un producto puede tener varias), por eso no da igual que los "productos" del aviso de arriba. */}
+            <div className="tarjeta" style={{ gridColumn: '1 / -1', padding: '16px 0 6px' }}>
+              <h2 style={{ fontSize: 16, fontWeight: 800, margin: '0 16px 6px' }}>Compras según cuándo vencen</h2>
+              <NivelFila nivel="vencido" cantidad={res.lotesVencidos} texto="Ya venció" />
+              <NivelFila nivel="critico" cantidad={res.lotesCriticos} texto={`Hasta ${UMBRAL_CRITICO()} días`} />
+              <NivelFila nivel="urgente" cantidad={res.lotesUrgentes} texto={`Hasta ${UMBRAL_URGENTE()} días`} />
+              <NivelFila nivel="aviso" cantidad={res.lotesAviso} texto={`Más de ${UMBRAL_URGENTE()} días`} />
+              <NivelFila nivel="ok" cantidad={res.lotesOk} texto="Falta bastante" />
+            </div>
           </div>
 
           {/* ─── Acciones rápidas ─────────────────────────────────────── */}
@@ -235,7 +219,7 @@ const DashboardPage: React.FC = () => {
           {/* ─── Atención inmediata ───────────────────────────────────── */}
           {enRiesgo.length > 0 ? (
             <>
-              <SecHeader title="Atención inmediata" tag="Vendé esto primero" onAction={() => history.push('/stock')} />
+              <SecHeader title="Vendé esto primero" onAction={() => history.push('/stock?nivel=pronto&vista=lotes')} />
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                 {enRiesgo.map(l => (
                   <LoteListItem key={l.id} lote={l} onClick={() => history.push(`/lote/${l.id}`)} />
@@ -264,7 +248,7 @@ const DashboardPage: React.FC = () => {
             <div style={{ marginTop: 24 }}>
               <SecHeader title="Para reponer" tag={`${paraReponer.length}`} onAction={() => history.push('/pedido')} />
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                {paraReponer.map(p => (
+                {paraReponer.slice(0, 5).map(p => (
                   <Card key={p.producto.id} padding="sm" onClick={() => history.push(`/producto/${p.producto.id}`)}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
                       <IcoCubeIcon width={22} height={22} style={{ flexShrink: 0 }} />
@@ -315,27 +299,19 @@ const SecHeader: React.FC<{ title: string; tag?: string; onAction?: () => void }
   </div>
 );
 
-// Parece una tarjeta, así que se puede tocar: abre la lista de ese nivel.
-const NivelChip: React.FC<{ nivel: NivelAlerta; cantidad: number }> = ({ nivel, cantidad }) => {
+const NivelFila: React.FC<{ nivel: NivelAlerta; cantidad: number; texto: string }> = ({ nivel, cantidad, texto }) => {
   const history = useHistory();
   return (
-  <button type="button" className="pressable" onClick={() => history.push(`/stock?nivel=${nivel}&vista=lotes`)}
-    aria-label={`${cantidad} ${etiquetaNivel(nivel)}: ver la lista`}
-    style={{
-    border: 'none', cursor: 'pointer', fontFamily: 'inherit', color: 'inherit',
-    background: 'var(--surface)',
-    borderRadius: 'var(--radius-lg)', padding: '14px 6px', textAlign: 'center',
-    boxShadow: 'var(--shadow-md)',
-    display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
-  }}>
-    <div style={{ width: 9, height: 9, borderRadius: '50%', background: `var(--level-${nivel}-fg)`, marginBottom: 5, boxShadow: `0 0 0 3px var(--level-${nivel}-bg)` }} />
-    <div style={{ fontFamily: 'var(--font-display)', fontSize: 21, fontWeight: 800, color: 'var(--text)', lineHeight: 1.1, letterSpacing: '-0.02em' }}>
-      {/* Acá se cuentan compras (un producto puede tener varias): dicho al lado del número, para que no parezca
-          el mismo dato que "productos vencidos" del aviso de arriba. */}
-      {cantidad} <span style={{ fontFamily: 'var(--font-sans)', fontSize: 16, fontWeight: 700, color: 'var(--text-2)', letterSpacing: 0 }}>{cantidad === 1 ? 'compra' : 'compras'}</span>
-    </div>
-    <div style={{ fontSize: 16, color: 'var(--text-2)', marginTop: 2, fontWeight: 700 }}>{etiquetaNivel(nivel)}</div>
-  </button>
+    <button type="button" className="pressable" onClick={() => history.push(`/stock?nivel=${nivel}&vista=lotes`)}
+      style={{
+        width: '100%', minHeight: 48, padding: '6px 16px', display: 'flex', alignItems: 'center', gap: 12, textAlign: 'left',
+        border: 'none', background: 'none', color: 'var(--text)', cursor: 'pointer', fontFamily: 'inherit', fontSize: 17, lineHeight: 1.25,
+      }}>
+      <span aria-hidden="true" style={{ width: 11, height: 11, borderRadius: '50%', flexShrink: 0, background: `var(--level-${nivel}-fg)`, boxShadow: `0 0 0 3px var(--level-${nivel}-bg)` }} />
+      <span style={{ flex: 1, fontWeight: 600 }}>{texto}</span>
+      <b style={{ fontSize: 20, fontWeight: 800 }}>{cantidad}</b>
+      <ChevronRightIcon width={16} height={16} aria-hidden="true" style={{ color: 'var(--text-3)', flexShrink: 0 }} />
+    </button>
   );
 };
 

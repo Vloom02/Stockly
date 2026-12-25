@@ -1,7 +1,9 @@
 // ═══════════════════════════════════════════════════════════════════════════
 // Exportar ventas a CSV (planilla Excel/Sheets es-AR) + guardado de archivo.
 // ═══════════════════════════════════════════════════════════════════════════
+import { hora24 } from '../../lib/vencimientos';
 import { guardarYCompartir, ResultadoArchivo } from '../../lib/archivos';
+import { celda } from '../../lib/exportar';
 
 export interface VentaExport {
   fecha: string;        // ISO
@@ -17,14 +19,6 @@ export const METODOS: Record<string, string> = {
   efectivo: 'Efectivo', transferencia: 'Transferencia', tarjeta: 'Tarjeta', qr: 'QR',
 };
 
-function celda(v: string | number): string {
-  let s = String(v ?? '');
-  // CSV injection: neutralizar textos que Excel interpretaría como fórmula
-  // (p.ej. cliente "=HYPERLINK(...)"). Solo strings; números intactos.
-  if (typeof v === 'string' && /^[=+\-@\t\r]/.test(s)) s = "'" + s;
-  return /[;"\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; // con \r suelto, Excel cortaba la fila
-}
-
 export function ventasACSV(ventas: VentaExport[]): string {
   const header = ['Fecha', 'Hora', 'Usuario', 'Cliente', 'Método', 'Descuento', 'Total'];
   const rows = ventas
@@ -34,7 +28,7 @@ export function ventasACSV(ventas: VentaExport[]): string {
       const d = new Date(v.fecha);
       return [
         d.toLocaleDateString('es-AR'),
-        d.toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' }),
+        hora24(d),
         v.usuario ?? '',
         v.cliente ?? '',
         v.fiado ? 'Fiado' : METODOS[v.metodo_pago] ?? v.metodo_pago,

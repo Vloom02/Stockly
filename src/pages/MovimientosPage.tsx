@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { fechaLocalISO } from '../lib/vencimientos';
+import { fechaLocalISO, hora24 } from '../lib/vencimientos';
 import { IonContent, IonPage } from '@ionic/react';
 import { useHistory } from 'react-router-dom';
 import {
@@ -55,7 +55,7 @@ const MovimientosPage: React.FC = () => {
 
           <div style={{ display: 'flex', gap: 6, marginBottom: 16, overflowX: 'auto', paddingBottom: 4 }}>
             {chips.map(c => (
-              <button key={c.val} type="button" onClick={() => { setFiltro(c.val); setMostrar(60); }}
+              <button key={c.val} type="button" aria-pressed={filtro === c.val} onClick={() => { setFiltro(c.val); setMostrar(60); }}
                 style={{
                   padding: '6px 16px', minHeight: 44, fontSize: 16, borderRadius: 'var(--radius-full)',
                   border: '1px solid ' + (filtro === c.val ? 'var(--brand-500)' : 'var(--border)'),
@@ -94,13 +94,15 @@ const MovimientosPage: React.FC = () => {
   );
 };
 
-// Un solo formateador: toLocaleTimeString con opciones arma uno nuevo por cada fila.
-const FMT_HORA = new Intl.DateTimeFormat('es-AR', { hour: '2-digit', minute: '2-digit' });
 
 const MovItem: React.FC<{ m: Movimiento; nombre: string }> = ({ m, nombre }) => {
   const info = tipoInfo(m.tipo);
   // En hora del celular: la fecha guardada es de Greenwich y a las 10 de la mañana decía 13:00.
-  const hora = FMT_HORA.format(new Date(m.fecha));
+  const hora = hora24(new Date(m.fecha));
+  // Lo que cambió de verdad: una venta guarda la cantidad en positivo y "8 → 7" decía "(+1)".
+  const cambio = m.cantidadNueva - m.cantidadAnterior;
+  // Sin el código interno del final ("Venta 2e69cc13"); si no queda nada distinto del título, no se repite.
+  const nota = m.notas?.replace(/ [0-9a-f]{8}$/, '');
   return (
     <Card padding="sm">
       <div style={{ display: 'flex', gap: 12, alignItems: 'flex-start' }}>
@@ -114,17 +116,17 @@ const MovItem: React.FC<{ m: Movimiento; nombre: string }> = ({ m, nombre }) => 
             <span style={{ fontSize: 16, fontWeight: 600, color: info.color }}>{info.label}</span>
             <span style={{ fontSize: 16, color: 'var(--text-3)', fontFamily: 'var(--font-mono)' }}>{hora}</span>
           </div>
-          <div style={{ fontFamily: 'var(--font-display)', fontSize: 14.5, fontWeight: 600, marginBottom: 2 }}>{nombre}</div>
-          {m.cantidad !== 0 && (
+          <div style={{ fontFamily: 'var(--font-display)', fontSize: 17, fontWeight: 700, marginBottom: 2 }}>{nombre}</div>
+          {cambio !== 0 && (
             <div style={{ fontSize: 16, color: 'var(--text-2)' }}>
               {m.cantidadAnterior} → {m.cantidadNueva}{' '}
-              <span style={{ color: m.cantidad > 0 ? 'var(--marca-texto)' : 'var(--level-vencido-fg)', fontWeight: 600 }}>
-                ({m.cantidad > 0 ? '+' : ''}{m.cantidad})
+              <span style={{ color: cambio > 0 ? 'var(--marca-texto)' : 'var(--text)', fontWeight: 700 }}>
+                ({cambio > 0 ? '+' : '−'}{Math.abs(cambio)})
               </span>
             </div>
           )}
-          {m.notas && (
-            <div style={{ fontSize: 16, color: 'var(--text-2)', marginTop: 2 }}>{m.notas}</div>
+          {nota && nota !== info.label && (
+            <div style={{ fontSize: 16, color: 'var(--text-2)', marginTop: 2 }}>{nota}</div>
           )}
           <div style={{ fontSize: 16, color: 'var(--text-3)', marginTop: 4 }}>{m.usuario}</div>
         </div>
@@ -137,7 +139,7 @@ function tipoInfo(t: TipoMovimiento): { icon: React.ReactNode; label: string; co
   const ico = (C: any) => <C width={18} height={18} />;
   switch (t) {
     case 'ingreso':        return { icon: ico(ArrowDownTrayIcon), label: 'Ingreso', color: 'var(--marca-texto)', bg: 'var(--brand-50)' };
-    case 'retiro_venta':   return { icon: ico(BanknotesIcon), label: 'Venta', color: 'var(--info)', bg: '#dbeafe' };
+    case 'retiro_venta':   return { icon: ico(BanknotesIcon), label: 'Venta', color: 'var(--info)', bg: 'color-mix(in srgb, var(--info) 16%, transparent)' };
     case 'retiro_vencido': return { icon: ico(TrashIcon), label: 'Retiro vencido', color: 'var(--danger)', bg: 'var(--level-vencido-bg)' };
     case 'retiro_roto':    return { icon: ico(HeartIcon), label: 'Retiro roto', color: 'var(--warning)', bg: 'var(--level-aviso-bg)' };
     case 'ajuste':         return { icon: ico(AdjustmentsHorizontalIcon), label: 'Ajuste', color: 'var(--text-2)', bg: 'var(--surface-2)' };

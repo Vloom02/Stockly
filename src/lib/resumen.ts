@@ -137,11 +137,16 @@ export function resumirVentas(ventas: VentaRes[], items: ItemRes[], nombres: Rec
   const delPeriodoItems = items.filter(i => ids.has(i.venta_id));
   const nombreItem = (i: ItemRes) => (i.producto_id && nombres[i.producto_id]) || i.nombre_producto || 'Venta sin producto';
   const productos = agrupar(delPeriodoItems, nombreItem, i => Number(i.subtotal), i => Number(i.cantidad));
+  // Qué parte de cada venta fue descuento: a la ganancia le resta solo lo que cae sobre lo que tiene costo (un descuento
+  // sobre una venta rápida daba "ganancia negativa"), y a cada producto lo suyo.
+  const subtotalDe = new Map<string, number>();
+  for (const i of delPeriodoItems) subtotalDe.set(i.venta_id, (subtotalDe.get(i.venta_id) ?? 0) + Number(i.subtotal));
+  const rebajaDe = new Map(validas.map(v => [v.id, Number(v.descuento || 0) / (subtotalDe.get(v.id) || Infinity)]));
   const gananciaPorNombre = new Map<string, number | null>();
   let ganancia = 0, vendidoConCosto = 0, unidadesSinCosto = 0;
   for (const i of delPeriodoItems) {
     if (!i.producto_id) continue; // monto suelto: no tiene costo
-    const g = i.costo_unit == null ? null : Number(i.subtotal) - Number(i.costo_unit) * Number(i.cantidad);
+    const g = i.costo_unit == null ? null : Number(i.subtotal) * (1 - (rebajaDe.get(i.venta_id) ?? 0)) - Number(i.costo_unit) * Number(i.cantidad);
     if (g === null) unidadesSinCosto += Number(i.cantidad);
     else { ganancia += g; vendidoConCosto += Number(i.subtotal); }
     const ant = gananciaPorNombre.get(nombreItem(i));
@@ -149,18 +154,6 @@ export function resumirVentas(ventas: VentaRes[], items: ItemRes[], nombres: Rec
   }
   for (const f of productos) f.ganancia = gananciaPorNombre.get(f.nombre) ?? null;
   const descuentos = validas.reduce((s, v) => s + Number(v.descuento || 0), 0);
-  // A la ganancia le resta solo la parte del descuento que cae sobre lo que tiene costo: un descuento sobre una venta
-  // rápida o un producto sin costo daba "ganancia negativa" aunque todo lo demás dejara plata.
-  const subtotalDe = new Map<string, number>();
-  const conCostoDe = new Map<string, number>();
-  for (const i of delPeriodoItems) {
-    subtotalDe.set(i.venta_id, (subtotalDe.get(i.venta_id) ?? 0) + Number(i.subtotal));
-    if (i.producto_id && i.costo_unit != null) conCostoDe.set(i.venta_id, (conCostoDe.get(i.venta_id) ?? 0) + Number(i.subtotal));
-  }
-  for (const v of validas) {
-    const sub = subtotalDe.get(v.id) ?? 0;
-    if (sub > 0) ganancia -= Number(v.descuento || 0) * (conCostoDe.get(v.id) ?? 0) / sub;
-  }
 
   return {
     ganancia: { total: ganancia, vendidoConCosto, margen: vendidoConCosto > 0 ? ganancia / vendidoConCosto : 0, unidadesSinCosto },

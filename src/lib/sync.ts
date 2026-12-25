@@ -48,7 +48,8 @@ function aSnake(tabla: TablaSync, payload: any, comercioId: string, esUpdate = f
       // Un cambio manda solo los campos que trae: dos equipos que tocan campos distintos ya no se pisan
       // (los cambios viejos traen la fila entera y también sirven).
       if (esUpdate) return parcheDe(payload, COLUMNAS_PRODUCTO);
-      const fila: any = {
+      // Un cambio no manda `activo` (va por COLUMNAS_PRODUCTO): editar sin internet un producto que otro equipo borró lo revivía.
+      return {
         id: payload.id, comercio_id: comercioId, nombre: payload.nombre,
         codigo_barras: payload.codigoBarras ?? null, categoria: payload.categoria,
         precio: payload.precio, dias_aviso_default: payload.diasAvisoDefault,
@@ -56,10 +57,8 @@ function aSnake(tabla: TablaSync, payload: any, comercioId: string, esUpdate = f
         stock_minimo: payload.stockMinimo ?? 0,
         costo: payload.costo ?? null,
         foto_url: payload.fotoUrl ?? null,
+        activo: payload.activo ?? true,
       };
-      // Un cambio no manda `activo`: editar sin internet un producto que otro equipo borró lo revivía.
-      if (!esUpdate) fila.activo = payload.activo ?? true;
-      return fila;
     }
     case 'lotes':
       // El cambio de un lote subía la fila entera: contar la mercadería en un equipo devolvía a la fecha vieja un
@@ -139,11 +138,10 @@ export function fusionarCambios(items: ItemOutbox[]): { fusionados: ItemOutbox[]
 }
 
 /** Ids con el alta todavía en la cola (pendiente o en cuarentena). */
-async function altasSinSubir(): Promise<Set<string>> {
-  return new Set((await getAll<ItemOutbox>('outbox'))
-    .filter(i => i.operacion === 'insert' && (i.tabla === 'productos' || i.tabla === 'lotes' || i.tabla === 'sucursales'))
-    .map(i => i.registroId));
-}
+const idsDeAltas = (cola: ItemOutbox[]) => new Set(cola
+  .filter(i => i.operacion === 'insert' && (i.tabla === 'productos' || i.tabla === 'lotes' || i.tabla === 'sucursales'))
+  .map(i => i.registroId));
+const altasSinSubir = async () => idsDeAltas(await getAll<ItemOutbox>('outbox'));
 
 /** Lo que depende de un alta sin subir espera: un cambio antes del alta del lote lo crearía en 0, y un lote o
  *  movimiento cuyo producto o local no llegó fallaba por la clave foránea y se iba a cuarentena. */
@@ -151,6 +149,15 @@ export function esperaAlta(it: ItemOutbox, altas: Set<string>): boolean {
   const p = it.payload ?? {};
   return (it.operacion !== 'insert' && altas.has(it.registroId))
     || [p.productoId, p.sucursalId, p.loteId].some(id => id && altas.has(id));
+}
+
+/** ¿Hay algún ajuste de stock que el servidor pudo haber aplicado sin que nos llegara la respuesta? No cuentan los que
+ *  rechazó ni los que nunca se mandaron (esperan un alta trabada, o son de otro comercio): esperarlos haría bajar siempre
+ *  lo mismo. */
+export function ajustesEnDuda(cola: ItemOutbox[], comercioId: string): boolean {
+  const altas = idsDeAltas(cola);
+  return cola.some(i => i.tabla === 'ajuste_stock' && !i.bloqueado && !esperaAlta(i, altas)
+    && (!i.payload?.comercioId || i.payload.comercioId === comercioId));
 }
 
 /** Los ajustes por lote, en el orden en que llegan: los de un mismo lote van en orden (un retiro no baja de 0, así
@@ -165,7 +172,7 @@ export function ajustesPorLote(items: ItemOutbox[]): ItemOutbox[][] {
   return [...grupos.values()];
 }
 
-export async function subirPendientes(comercioId: string): Promise<number> {
+async function subirPendientes(comercioId: string): Promise<number> {
   // Sin sesión (vencida o cerrada) el servidor ve "anónimo": un cambio no tocaba nada y salía de la cola como subido.
   const { data: { session } } = await conTimeout(supabase.auth.getSession(), 15000, 'sesión');
   if (!session) throw new Error('Sin sesión: los cambios se suben al volver a entrar');
@@ -211,18 +218,19 @@ export async function subirPendientes(comercioId: string): Promise<number> {
     for (let i = 0; i < items.length; ) {
       const tanda = items.slice(i, i + tamanoTanda);
       i += tanda.length;
-      const filas = tanda.map(it => aSnake(tabla, it.payload, comercioId, esUpdate));
+      const filas = tanda.map(it => aSnake(tabla, it.payload, comercioId, false));
       try {
         // Un alta repetida (la respuesta se perdió y se reintenta) no toca lo que ya está: antes volvía a
         // poner `retirado: false` a un lote que ya se había vendido entero.
         const { error } = await conTimeout(
-          Promise.resolve(supabase.from(tabla).upsert(filas, { onConflict: 'id', ignoreDuplicates: !esUpdate })),
+          Promise.resolve(supabase.from(tabla).upsert(filas, { onConflict: 'id', ignoreDuplicates: true })),
           15000, `subir ${key}`
         );
         if (!error) {
           for (const it of tanda) { await quitarDeOutbox(it.id); exitosos++; }
           tamanoTanda = Math.min(TANDA_MAXIMA, tamanoTanda * 2);
-        } else if (tanda.length > 1 && esErrorPermanente(error.message)) {
+        } else if (tanda.length > 1 && !esErrorDeRed(error.message)) {
+          // De a uno ante cualquier rechazo: un solo número imposible (un código de barras en Cantidad) trababa las 100 altas.
           for (const it of tanda) await subirUno(it);
         } else {
           ultimoError = error.message;
@@ -432,7 +440,7 @@ async function seguimiento(tabla: TablaMarca): Promise<Seguimiento> {
 
 /** Trae lo cambiado en los otros equipos, lo guarda y lo devuelve (ya con lo propio sin subir encima).
  *  `alAvanzar` recibe los productos, compras y locales apenas se guardan, antes de los movimientos. */
-export async function bajarCambios(comercioId: string, alAvanzar?: (c: CambiosBajados) => void): Promise<CambiosBajados> {
+async function bajarCambios(comercioId: string, alAvanzar?: (c: CambiosBajados) => void): Promise<CambiosBajados> {
   const [sPr, sLo, sSu, sMo] = await Promise.all((['productos', 'lotes', 'sucursales', 'movimientos'] as const).map(seguimiento));
   // Cada vez que la marca se mueve se anota cuándo se vio: recién 10 s después una lectura puede darla por completa.
   const avanzar = async (tabla: TablaMarca, base: string, horarios: (string | null | undefined)[]) => {
@@ -522,7 +530,11 @@ export async function bajarCambios(comercioId: string, alAvanzar?: (c: CambiosBa
   await putVarios('sucursales', sucursales);
 
   await cerrar('productos', sPr, await avanzar('productos', sPr.base, (prods.data ?? []).map((r: any) => r.updated_at)));
-  await cerrar('lotes', sLo, await avanzar('lotes', sLo.base, (lotes.data ?? []).map((r: any) => r.updated_at)));
+  // Con ajustes propios sin confirmar la marca no se mueve: si el servidor ya los había aplicado y se perdió la respuesta,
+  // el lote quedaba con el ajuste contado dos veces y, con la marca más adelante, no volvía a bajar.
+  if (!ajustesEnDuda(cola, comercioId)) {
+    await cerrar('lotes', sLo, await avanzar('lotes', sLo.base, (lotes.data ?? []).map((r: any) => r.updated_at)));
+  }
   await cerrar('sucursales', sSu, await avanzar('sucursales', sSu.base, (sucs.data ?? []).map((r: any) => r.updated_at)));
   // Antes todo se guardaba al final: un equipo nuevo con señal floja quedaba vacío minutos (ni Vender encontraba
   // productos) esperando el historial, y si se cortaba volvía a bajar todo de cero.

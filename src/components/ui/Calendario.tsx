@@ -89,6 +89,7 @@ const CalendarioVencimientos: React.FC<CalendarioProps> = ({ vencimientos, onDia
               type="button"
               onClick={() => info && onDiaClick?.(fechaStr)}
               disabled={!info}
+              aria-label={info ? `${dia} de ${MESES[mes]}: hay mercadería que vence` : undefined}
               style={{
                 aspectRatio: '1',
                 display: 'flex', flexDirection: 'column',

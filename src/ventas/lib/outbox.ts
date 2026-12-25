@@ -6,6 +6,7 @@
 import { supabase } from './supabase';
 import { OutboxItem, CartItem } from '../types';
 import { payloadVenta } from './ventas-engine';
+import { cuentaDelCierre, VentaCaja, MovCaja } from './caja';
 import { formatearPlata } from '../../lib/numeros';
 
 const DB_NAME = 'ventas-db';
@@ -25,7 +26,11 @@ export function openDB(): Promise<IDBDatabase> {
       if (!d.objectStoreNames.contains('settings'))  d.createObjectStore('settings',  { keyPath: 'k' });
       if (!d.objectStoreNames.contains('outbox'))    d.createObjectStore('outbox',    { keyPath: 'id', autoIncrement: true });
     };
-    r.onsuccess = (e) => { db = (e.target as IDBOpenDBRequest).result; res(db!); };
+    r.onsuccess = (e) => {
+      db = (e.target as IDBOpenDBRequest).result;
+      db.onclose = () => { db = null; openDB().catch(() => { /* se reintenta en la próxima */ }); }; // ver lib/localDb.ts
+      res(db);
+    };
     r.onerror   = () => rej(r.error);
   });
 }
@@ -33,16 +38,21 @@ export function openDB(): Promise<IDBDatabase> {
 const tx = (s: string, m: IDBTransactionMode = 'readonly') => db!.transaction(s, m).objectStore(s);
 export const idbGetAll = <T,>(s: string): Promise<T[]> =>
   new Promise((res, rej) => { const r = tx(s).getAll(); r.onsuccess = () => res(r.result as T[]); r.onerror = () => rej(r.error); });
-export const idbGet = <T,>(s: string, k: IDBValidKey): Promise<T|undefined> =>
+const idbGet = <T,>(s: string, k: IDBValidKey): Promise<T|undefined> =>
   new Promise((res, rej) => { const r = tx(s).get(k); r.onsuccess = () => res(r.result as T); r.onerror = () => rej(r.error); });
-export const idbPut = <T,>(s: string, o: T): Promise<void> =>
-  new Promise((res, rej) => { const r = tx(s,'readwrite').put(o); r.onsuccess = () => res(); r.onerror = () => rej(r.error); });
-export const idbAdd = <T,>(s: string, o: T): Promise<void> =>
-  new Promise((res, rej) => { const r = tx(s,'readwrite').add(o); r.onsuccess = () => res(); r.onerror = () => rej(r.error); });
-export const idbDelete = (s: string, k: IDBValidKey): Promise<void> =>
-  new Promise((res, rej) => { const r = tx(s,'readwrite').delete(k); r.onsuccess = () => res(); r.onerror = () => rej(r.error); });
-export const idbClear = (s: string): Promise<void> =>
-  new Promise((res, rej) => { const r = tx(s,'readwrite').clear(); r.onsuccess = () => res(); r.onerror = () => rej(r.error); });
+// Resuelve cuando la transacción quedó escrita: con `onsuccess`, en una tablet sin espacio decía "Venta guardada", se
+// vaciaba el carrito y la venta se perdía al deshacerse la transacción.
+const escribir = (s: string, hacer: (o: IDBObjectStore) => void): Promise<void> =>
+  new Promise((res, rej) => {
+    const o = tx(s, 'readwrite');
+    const t = o.transaction;
+    t.oncomplete = () => res(); t.onerror = () => rej(t.error); t.onabort = () => rej(t.error);
+    hacer(o);
+  });
+export const idbPut = <T,>(s: string, o: T): Promise<void> => escribir(s, x => { x.put(o); });
+const idbAdd = <T,>(s: string, o: T): Promise<void> => escribir(s, x => { x.add(o); });
+export const idbDelete = (s: string, k: IDBValidKey): Promise<void> => escribir(s, x => { x.delete(k); });
+export const idbClear = (s: string): Promise<void> => escribir(s, x => { x.clear(); });
 
 export async function enqueueOutbox(kind: OutboxItem['kind'], payload: unknown): Promise<void> {
   await idbAdd('outbox', { kind, payload, createdAt: Date.now(), retries: 0 });
@@ -137,7 +147,8 @@ export function esErrorPermanente(msg?: string): boolean {
   if (!msg) return false;
   const m = msg.toLowerCase();
   return ['no pertenece', 'no autorizado', 'permission denied', 'row-level security',
-          'violates', 'duplicate key', 'invalid input', 'constraint', 'inexistente', 'inválid']
+          'violates', 'duplicate key', 'invalid input', 'constraint', 'inexistente', 'inválid',
+          'out of range', 'overflow']
     .some(p => m.includes(p));
 }
 
@@ -181,9 +192,6 @@ export async function flushOutbox(esperan: Set<string> = new Set()): Promise<num
           })(),
           new Promise<never>((_, rej) => setTimeout(() => rej(new Error('Timeout (20 s)')), 20000)),
         ]);
-        // La venta ya quedó en el servidor: borrar su copia local para que no siga
-        // contando en "ventas de hoy" offline los días siguientes (store 'ventas').
-        if (item.kind === 'venta') await idbDelete('ventas', (item.payload as OfflineVentaPayload).ventaId);
         await idbDelete('outbox', item.id!);
         processed++;
       } catch (err) {
@@ -192,19 +200,14 @@ export async function flushOutbox(esperan: Set<string> = new Set()): Promise<num
         if (esErrorDeRed(msg)) break; // sin red: el resto tampoco va a salir, se reintenta en la próxima
         const retries = item.retries + 1;
         const bloqueado = esErrorPermanente(msg) || retries >= MAX_INTENTOS;
-        await idbPut('outbox', { ...item, retries, error: msg, bloqueado });
+        // Si mientras tanto entró otra cuenta, la cola se apartó y se limpió: volver a escribirla la dejaba en la ajena.
+        if (await idbGet('outbox', item.id!)) await idbPut('outbox', { ...item, retries, error: msg, bloqueado });
       }
     }
   } finally {
     flushing = false;
   }
   return processed;
-}
-
-// Cantidad de ventas en cuarentena (para mostrar en la UI).
-export async function contarBloqueados(): Promise<number> {
-  const items: OutboxItem[] = await idbGetAll('outbox');
-  return items.filter(i => i.bloqueado).length;
 }
 
 // Saca de cuarentena todas las ventas para reintentarlas.
@@ -273,7 +276,59 @@ async function syncPagoOffline(p: OfflinePagoPayload): Promise<void> {
 export type FilaCaja = Record<string, unknown> & { id: string };
 const tablaCaja = (k: 'cierre' | 'caja_mov') => (k === 'cierre' ? 'ventas_cierres' : 'ventas_caja_mov');
 
-async function syncFilaCaja(kind: 'cierre' | 'caja_mov', fila: FilaCaja): Promise<void> {
+type VentaTurno = VentaCaja & { id: string };
+/** Ventas y movimientos de plata de un turno: lo del servidor más lo que todavía está en la cola de este equipo. */
+export async function datosDelTurno(t: { comercio_id: string; sucursal_id: string | null; cajero_nombre: string; desde: string; hasta: string }):
+  Promise<{ ventas: VentaTurno[]; movs: MovCaja[]; error?: string }> {
+  // shortcut: las ventas se atribuyen por nombre (no hay id del cajero en la venta); dos cajeros
+  // con el mismo nombre se sumarían. CajerosPage no deja repetir nombres.
+  // Las devoluciones de ventas anuladas no son de un turno: salen del cajón de este local si se hicieron en ese rato.
+  let qDevol = supabase.from('ventas_caja_mov').select('id, tipo, monto, fecha, turno_desde')
+    .eq('comercio_id', t.comercio_id).eq('tipo', 'egreso').is('turno_desde', null).gte('fecha', t.desde).lte('fecha', t.hasta);
+  if (t.sucursal_id) qDevol = qDevol.eq('sucursal_id', t.sucursal_id);
+  const [rv, rm, rd] = await Promise.all([
+    supabase.from('ventas_ventas').select('id, total, metodo_pago, fiado, anulada, descuento')
+      .eq('comercio_id', t.comercio_id).eq('usuario', t.cajero_nombre).gte('fecha', t.desde).lte('fecha', t.hasta),
+    supabase.from('ventas_caja_mov').select('id, tipo, monto, fecha, turno_desde')
+      .eq('comercio_id', t.comercio_id).eq('turno_desde', t.desde),
+    qDevol,
+  ]);
+  // Lo guardado sin internet en este celular también es del turno.
+  await openDB();
+  const cola = await idbGetAll<OutboxItem>('outbox');
+  const desde = Date.parse(t.desde), hasta = Date.parse(t.hasta);
+  // Una venta que llegó al servidor pero sigue en la cola (se cortó la respuesta) se contaba dos
+  // veces; y una anulación todavía sin subir no restaba.
+  const ventasServer = (rv.data ?? []) as VentaTurno[];
+  const idsVenta = new Set(ventasServer.map(v => v.id));
+  const anuladasCola = new Set(cola.filter(i => i.kind === 'anulacion').map(i => i.payload as OfflineAnulacionPayload)
+    .filter(p => !p.fecha || p.fecha <= hasta).map(p => p.ventaId));
+  const ventasCola = cola.filter(i => i.kind === 'venta').map(i => i.payload as OfflineVentaPayload)
+    .filter(p => p.usuario === t.cajero_nombre && p.fecha >= desde && p.fecha <= hasta && !idsVenta.has(p.ventaId))
+    .map(p => ({ id: p.ventaId, total: p.total, metodo_pago: p.metodoPago, fiado: p.fiado, anulada: anuladasCola.has(p.ventaId), descuento: p.descuento }));
+  const movsCola = cola.filter(i => i.kind === 'caja_mov').map(i => i.payload as unknown as MovCaja & { id: string })
+    .filter(m => m.turno_desde === t.desde);
+  const movsServer = [...(rm.data ?? []), ...(rd.data ?? [])] as (MovCaja & { id: string })[];
+  // Una anulación en efectivo todavía en la cola: la salida se anota al subir, pero la plata ya se devolvió.
+  const devolucionesCola = [...ventasServer, ...ventasCola]
+    .filter(v => anuladasCola.has(v.id) && (!v.anulada || !idsVenta.has(v.id)) && !v.fiado && v.metodo_pago === 'efectivo')
+    .map(v => ({ id: `cola-${v.id}`, tipo: 'egreso' as const, monto: Number(v.total) }));
+  const idsMov = new Set(movsServer.map(m => m.id));
+  return {
+    ventas: [...ventasServer.map(v => (anuladasCola.has(v.id) ? { ...v, anulada: true } : v)), ...ventasCola],
+    movs: [...movsServer, ...movsCola.filter(m => !idsMov.has(m.id)), ...devolucionesCola],
+    error: (rv.error ?? rm.error ?? rd.error)?.message,
+  };
+}
+
+/** `sinCuenta`: cierre hecho sin internet. Lleva lo que contó la persona; lo vendido se busca recién al subirlo, porque
+ *  desde el equipo no se ve lo que ya había subido y quedaba "Sobran $X" a su nombre. */
+async function syncFilaCaja(kind: 'cierre' | 'caja_mov', { sinCuenta, ...fila }: FilaCaja): Promise<void> {
+  if (sinCuenta) {
+    const { ventas, movs, error } = await datosDelTurno(fila as unknown as Parameters<typeof datosDelTurno>[0]);
+    if (error) throw new Error(error);
+    Object.assign(fila, cuentaDelCierre(ventas, movs, Number(fila.fondo_inicial), Number(fila.efectivo_contado)));
+  }
   const { error } = await supabase.from(tablaCaja(kind)).upsert(fila, { onConflict: 'id', ignoreDuplicates: true });
   if (error) throw new Error(error.message);
 }
@@ -289,30 +344,20 @@ export async function guardarFilaCaja(kind: 'cierre' | 'caja_mov', fila: FilaCaj
       if (esErrorPermanente(msg)) return { ok: false, error: msg };
     }
   }
-  await openDB();
-  await enqueueOutbox(kind, fila);
-  return { ok: true, enCola: true };
+  try {
+    await openDB();
+    await enqueueOutbox(kind, fila);
+    return { ok: true, enCola: true };
+  } catch (e) {
+    console.warn('[caja]', e);
+    return { ok: false, error: 'No se pudo guardar en este equipo. Fijate que tenga espacio libre y probá de nuevo.' };
+  }
 }
 
 /** Filas de caja que todavía están en la cola (para mostrarlas junto con las del servidor). */
 export async function filasCajaEnCola(kind: 'cierre' | 'caja_mov'): Promise<FilaCaja[]> {
   await openDB();
   return (await idbGetAll<OutboxItem>('outbox')).filter(i => i.kind === kind).map(i => i.payload as FilaCaja);
-}
-
-/**
- * Ventas locales (offline) que son de HOY según el reloj del dispositivo.
- * La copia offline guarda `fecha` como epoch ms. Se usa solo sin internet; con
- * conexión, "ventas de hoy" sale del servidor filtrada por fecha.
- */
-export function ventasLocalesDeHoy<T extends { fecha: number | string }>(items: T[], ahora: Date = new Date()): T[] {
-  const inicio = new Date(ahora); inicio.setHours(0, 0, 0, 0);
-  const desde = inicio.getTime();
-  const hasta = desde + 24 * 60 * 60 * 1000;
-  return items.filter((v) => {
-    const t = typeof v.fecha === 'number' ? v.fecha : new Date(v.fecha).getTime();
-    return Number.isFinite(t) && t >= desde && t < hasta;
-  });
 }
 
 export async function getLocalSetting(k: string): Promise<string> {

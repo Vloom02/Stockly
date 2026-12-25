@@ -48,6 +48,6 @@ export function reposicionATexto(items: ItemReposicion[]): string {
   const etiqueta: Record<MotivoReposicion, string> = {
     sin_stock: 'SIN STOCK', stock_bajo: 'poco', por_vencer: 'por vencer',
   };
-  const lineas = items.map(i => `• ${i.producto.nombre} (${etiqueta[i.motivo]}${i.cantidadTotal > 0 ? `, quedan ${i.cantidadTotal}` : ''})`);
+  const lineas = items.map(i => `• ${i.producto.nombre} (${i.motivo === 'por_vencer' && i.nivelPeor === 'vencido' ? 'vencido' : etiqueta[i.motivo]}${i.cantidadTotal > 0 ? `, quedan ${i.cantidadTotal}` : ''})`);
   return `🛒 Lista de reposición\n\n${lineas.join('\n')}`;
 }
