@@ -138,11 +138,10 @@ export function fusionarCambios(items: ItemOutbox[]): { fusionados: ItemOutbox[]
 }
 
 /** Ids con el alta todavía en la cola (pendiente o en cuarentena). */
-async function altasSinSubir(): Promise<Set<string>> {
-  return new Set((await getAll<ItemOutbox>('outbox'))
-    .filter(i => i.operacion === 'insert' && (i.tabla === 'productos' || i.tabla === 'lotes' || i.tabla === 'sucursales'))
-    .map(i => i.registroId));
-}
+const idsDeAltas = (cola: ItemOutbox[]) => new Set(cola
+  .filter(i => i.operacion === 'insert' && (i.tabla === 'productos' || i.tabla === 'lotes' || i.tabla === 'sucursales'))
+  .map(i => i.registroId));
+const altasSinSubir = async () => idsDeAltas(await getAll<ItemOutbox>('outbox'));
 
 /** Lo que depende de un alta sin subir espera: un cambio antes del alta del lote lo crearía en 0, y un lote o
  *  movimiento cuyo producto o local no llegó fallaba por la clave foránea y se iba a cuarentena. */
@@ -150,6 +149,15 @@ export function esperaAlta(it: ItemOutbox, altas: Set<string>): boolean {
   const p = it.payload ?? {};
   return (it.operacion !== 'insert' && altas.has(it.registroId))
     || [p.productoId, p.sucursalId, p.loteId].some(id => id && altas.has(id));
+}
+
+/** ¿Hay algún ajuste de stock que el servidor pudo haber aplicado sin que nos llegara la respuesta? No cuentan los que
+ *  rechazó ni los que nunca se mandaron (esperan un alta trabada, o son de otro comercio): esperarlos haría bajar siempre
+ *  lo mismo. */
+export function ajustesEnDuda(cola: ItemOutbox[], comercioId: string): boolean {
+  const altas = idsDeAltas(cola);
+  return cola.some(i => i.tabla === 'ajuste_stock' && !i.bloqueado && !esperaAlta(i, altas)
+    && (!i.payload?.comercioId || i.payload.comercioId === comercioId));
 }
 
 /** Los ajustes por lote, en el orden en que llegan: los de un mismo lote van en orden (un retiro no baja de 0, así
@@ -523,9 +531,8 @@ async function bajarCambios(comercioId: string, alAvanzar?: (c: CambiosBajados) 
 
   await cerrar('productos', sPr, await avanzar('productos', sPr.base, (prods.data ?? []).map((r: any) => r.updated_at)));
   // Con ajustes propios sin confirmar la marca no se mueve: si el servidor ya los había aplicado y se perdió la respuesta,
-  // el lote quedaba con el ajuste contado dos veces y, con la marca más adelante, no volvía a bajar. Los trabados no
-  // cuentan: el servidor los rechazó, y esperarlos haría bajar siempre lo mismo.
-  if (!cola.some(i => i.tabla === 'ajuste_stock' && !i.bloqueado)) {
+  // el lote quedaba con el ajuste contado dos veces y, con la marca más adelante, no volvía a bajar.
+  if (!ajustesEnDuda(cola, comercioId)) {
     await cerrar('lotes', sLo, await avanzar('lotes', sLo.base, (lotes.data ?? []).map((r: any) => r.updated_at)));
   }
   await cerrar('sucursales', sSu, await avanzar('sucursales', sSu.base, (sucs.data ?? []).map((r: any) => r.updated_at)));

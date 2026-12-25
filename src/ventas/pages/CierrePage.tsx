@@ -88,6 +88,7 @@ const CierrePage: React.FC = () => {
 
   const guardarHoras = (h: HorasTurnos) => {
     setHoras(h);
+    setAhora(new Date());
     setSelTurno(turnoActual(new Date(), h));
     openDB().then(() => setLocalSetting('horas-turnos', JSON.stringify(h))).catch(() => {});
   };
@@ -169,7 +170,7 @@ const CierrePage: React.FC = () => {
         </p>
 
         <div style={{ marginBottom: 14 }}>
-          <Opciones etiqueta="Turno" columnas={3} valor={selTurno} onChange={v => setSelTurno(v as TurnoId)}
+          <Opciones etiqueta="Turno" columnas={3} valor={selTurno} onChange={v => { setAhora(new Date()); setSelTurno(v as TurnoId); }}
             opciones={TURNOS.map(t => ({ valor: t.id, etiqueta: t.nombre }))} />
         </div>
 

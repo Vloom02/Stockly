@@ -7,7 +7,7 @@ import { useHistory, useLocation } from 'react-router-dom';
 import { useStore } from '../../context/StoreContext';
 import { useVentas, formatMoney } from '../context/VentasContext';
 import { useAuth } from '../context/AuthContext';
-import { useEmpleado } from '../context/EmpleadoContext';
+import { useEmpleado, SIN_TURNO } from '../context/EmpleadoContext';
 import { useOwner } from '../context/OwnerContext';
 import { Button, Card, SyncBanner, EmptyState, Opciones } from '../components/ui';
 import {
@@ -360,7 +360,7 @@ const VentaPage: React.FC = () => {
           </div>
           {cajero && (
             <button type="button"
-              onClick={async () => { if (await confirmar(`¿Cerrar el turno de ${cajero.nombre}?`, { okText: 'Cerrar turno' })) cerrarTurno(); }}
+              onClick={async () => { if (await confirmar(`¿Salir del turno de ${cajero.nombre}?${cajero.admin || cajero.id === SIN_TURNO.id ? '' : ' La caja queda sin cerrar: si volvés a entrar hoy, seguís en el mismo turno.'}`, { okText: 'Salir' })) cerrarTurno(); }}
               className="pressable"
               style={{ whiteSpace: 'nowrap', display: 'inline-flex', alignItems: 'center', gap: 6, padding: '6px 14px', minHeight: 44, borderRadius: 'var(--radius-full)', border: '1px solid var(--color-primary-border)', background: 'var(--color-primary-bg)', color: 'var(--color-primary-dark)', fontSize: 16, fontWeight: 600, cursor: 'pointer', fontFamily: 'inherit' }}>
               <IcoUserIcon width={16} height={16} /> {cajero.nombre} · salir

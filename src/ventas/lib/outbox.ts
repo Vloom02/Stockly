@@ -6,6 +6,7 @@
 import { supabase } from './supabase';
 import { OutboxItem, CartItem } from '../types';
 import { payloadVenta } from './ventas-engine';
+import { cuentaDelCierre, VentaCaja, MovCaja } from './caja';
 import { formatearPlata } from '../../lib/numeros';
 
 const DB_NAME = 'ventas-db';
@@ -275,7 +276,59 @@ async function syncPagoOffline(p: OfflinePagoPayload): Promise<void> {
 export type FilaCaja = Record<string, unknown> & { id: string };
 const tablaCaja = (k: 'cierre' | 'caja_mov') => (k === 'cierre' ? 'ventas_cierres' : 'ventas_caja_mov');
 
-async function syncFilaCaja(kind: 'cierre' | 'caja_mov', fila: FilaCaja): Promise<void> {
+type VentaTurno = VentaCaja & { id: string };
+/** Ventas y movimientos de plata de un turno: lo del servidor más lo que todavía está en la cola de este equipo. */
+export async function datosDelTurno(t: { comercio_id: string; sucursal_id: string | null; cajero_nombre: string; desde: string; hasta: string }):
+  Promise<{ ventas: VentaTurno[]; movs: MovCaja[]; error?: string }> {
+  // shortcut: las ventas se atribuyen por nombre (no hay id del cajero en la venta); dos cajeros
+  // con el mismo nombre se sumarían. CajerosPage no deja repetir nombres.
+  // Las devoluciones de ventas anuladas no son de un turno: salen del cajón de este local si se hicieron en ese rato.
+  let qDevol = supabase.from('ventas_caja_mov').select('id, tipo, monto, fecha, turno_desde')
+    .eq('comercio_id', t.comercio_id).eq('tipo', 'egreso').is('turno_desde', null).gte('fecha', t.desde).lte('fecha', t.hasta);
+  if (t.sucursal_id) qDevol = qDevol.eq('sucursal_id', t.sucursal_id);
+  const [rv, rm, rd] = await Promise.all([
+    supabase.from('ventas_ventas').select('id, total, metodo_pago, fiado, anulada, descuento')
+      .eq('comercio_id', t.comercio_id).eq('usuario', t.cajero_nombre).gte('fecha', t.desde).lte('fecha', t.hasta),
+    supabase.from('ventas_caja_mov').select('id, tipo, monto, fecha, turno_desde')
+      .eq('comercio_id', t.comercio_id).eq('turno_desde', t.desde),
+    qDevol,
+  ]);
+  // Lo guardado sin internet en este celular también es del turno.
+  await openDB();
+  const cola = await idbGetAll<OutboxItem>('outbox');
+  const desde = Date.parse(t.desde), hasta = Date.parse(t.hasta);
+  // Una venta que llegó al servidor pero sigue en la cola (se cortó la respuesta) se contaba dos
+  // veces; y una anulación todavía sin subir no restaba.
+  const ventasServer = (rv.data ?? []) as VentaTurno[];
+  const idsVenta = new Set(ventasServer.map(v => v.id));
+  const anuladasCola = new Set(cola.filter(i => i.kind === 'anulacion').map(i => i.payload as OfflineAnulacionPayload)
+    .filter(p => !p.fecha || p.fecha <= hasta).map(p => p.ventaId));
+  const ventasCola = cola.filter(i => i.kind === 'venta').map(i => i.payload as OfflineVentaPayload)
+    .filter(p => p.usuario === t.cajero_nombre && p.fecha >= desde && p.fecha <= hasta && !idsVenta.has(p.ventaId))
+    .map(p => ({ id: p.ventaId, total: p.total, metodo_pago: p.metodoPago, fiado: p.fiado, anulada: anuladasCola.has(p.ventaId), descuento: p.descuento }));
+  const movsCola = cola.filter(i => i.kind === 'caja_mov').map(i => i.payload as unknown as MovCaja & { id: string })
+    .filter(m => m.turno_desde === t.desde);
+  const movsServer = [...(rm.data ?? []), ...(rd.data ?? [])] as (MovCaja & { id: string })[];
+  // Una anulación en efectivo todavía en la cola: la salida se anota al subir, pero la plata ya se devolvió.
+  const devolucionesCola = [...ventasServer, ...ventasCola]
+    .filter(v => anuladasCola.has(v.id) && (!v.anulada || !idsVenta.has(v.id)) && !v.fiado && v.metodo_pago === 'efectivo')
+    .map(v => ({ id: `cola-${v.id}`, tipo: 'egreso' as const, monto: Number(v.total) }));
+  const idsMov = new Set(movsServer.map(m => m.id));
+  return {
+    ventas: [...ventasServer.map(v => (anuladasCola.has(v.id) ? { ...v, anulada: true } : v)), ...ventasCola],
+    movs: [...movsServer, ...movsCola.filter(m => !idsMov.has(m.id)), ...devolucionesCola],
+    error: (rv.error ?? rm.error ?? rd.error)?.message,
+  };
+}
+
+/** `sinCuenta`: cierre hecho sin internet. Lleva lo que contó la persona; lo vendido se busca recién al subirlo, porque
+ *  desde el equipo no se ve lo que ya había subido y quedaba "Sobran $X" a su nombre. */
+async function syncFilaCaja(kind: 'cierre' | 'caja_mov', { sinCuenta, ...fila }: FilaCaja): Promise<void> {
+  if (sinCuenta) {
+    const { ventas, movs, error } = await datosDelTurno(fila as unknown as Parameters<typeof datosDelTurno>[0]);
+    if (error) throw new Error(error);
+    Object.assign(fila, cuentaDelCierre(ventas, movs, Number(fila.fondo_inicial), Number(fila.efectivo_contado)));
+  }
   const { error } = await supabase.from(tablaCaja(kind)).upsert(fila, { onConflict: 'id', ignoreDuplicates: true });
   if (error) throw new Error(error.message);
 }

@@ -89,7 +89,7 @@ const LoteForm: React.FC<{ busqueda: string }> = ({ busqueda: parametros }) => {
   const producto = productoId ? state.productos.find(p => p.id === productoId) : undefined;
   const diasAvisoNum = parseInt(diasAviso, 10);
   // "abc" o vacío no son días: antes un NaN rompía el nivel de vencimiento del lote.
-  const diasAvisoEf = Number.isFinite(diasAvisoNum) && diasAvisoNum >= 0 ? diasAvisoNum : (producto?.diasAvisoDefault || 7);
+  const diasAvisoEf = Number.isFinite(diasAvisoNum) && diasAvisoNum >= 0 ? diasAvisoNum : (producto?.diasAvisoDefault ?? 7);
   const nivel = fechaVencimiento ? calcularNivelAlerta(fechaVencimiento, diasAvisoEf) : 'ok';
   // Compra vencida: lo que hay que hacer es sacarla, así que ese bloque va primero.
   const vencidaPrimero = !!loteExistente && nivel === 'vencido' && loteExistente.cantidad > 0;

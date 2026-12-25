@@ -6,7 +6,6 @@ import { hora24 } from '../../lib/vencimientos';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { IonContent } from '@ionic/react';
 import { useHistory } from 'react-router-dom';
-import { supabase } from '../lib/supabase';
 import { useAuth } from '../context/AuthContext';
 import { useEmpleado } from '../context/EmpleadoContext';
 import { formatMoney } from '../context/VentasContext';
@@ -15,9 +14,8 @@ import { useAlVolver } from '../../lib/useAlVolver';
 import { Card, Button, Skeleton } from '../components/ui';
 
 import { parseMonto } from '../../lib/numeros';
-import { totalesPorMetodo, arqueo, VentaCaja, MovCaja } from '../lib/caja';
-import { openDB, idbGetAll, guardarFilaCaja, OfflineVentaPayload } from '../lib/outbox';
-import { OutboxItem } from '../types';
+import { totalesPorMetodo, arqueo, cuentaDelCierre, VentaCaja, MovCaja } from '../lib/caja';
+import { datosDelTurno, guardarFilaCaja } from '../lib/outbox';
 type VentaRow = VentaCaja;
 type CajaMov = MovCaja;
 
@@ -47,45 +45,15 @@ const CajeroCierrePage: React.FC = () => {
 
   const cargar = useCallback(async () => {
       if (!comercio || !cajero) { setLoading(false); return; }
-      const turnoDesde = new Date(cajero.desde ?? Date.now()).toISOString();
-      // shortcut: las ventas se atribuyen por nombre (no hay id del cajero en la venta); dos cajeros
-      // con el mismo nombre se sumarían. CajerosPage no deja repetir nombres.
-      // Las devoluciones de ventas anuladas no son de un turno: salen del cajón de este local si se hicieron ahora.
-      let qDevol = supabase.from('ventas_caja_mov').select('id, tipo, monto, fecha, turno_desde')
-        .eq('comercio_id', comercio.id).eq('tipo', 'egreso').is('turno_desde', null).gte('fecha', desde.toISOString());
-      if (sucursalActiva) qDevol = qDevol.eq('sucursal_id', sucursalActiva.id);
-      const [rv, rm, rd] = await Promise.all([
-        supabase.from('ventas_ventas').select('id, total, metodo_pago, fiado, anulada, descuento')
-          .eq('comercio_id', comercio.id).eq('usuario', cajero.nombre).gte('fecha', desde.toISOString()),
-        supabase.from('ventas_caja_mov').select('id, tipo, monto, fecha, turno_desde')
-          .eq('comercio_id', comercio.id).eq('turno_desde', turnoDesde),
-        qDevol,
-      ]);
-      // Lo guardado sin internet en este celular también es del turno.
-      await openDB();
-      const cola = await idbGetAll<OutboxItem>('outbox');
-      // Una venta que llegó al servidor pero sigue en la cola (se cortó la respuesta) se contaba dos
-      // veces; y una anulación todavía sin subir no restaba.
-      const ventasServer = (rv.data ?? []) as (VentaRow & { id: string })[];
-      const idsVenta = new Set(ventasServer.map(v => v.id));
-      const anuladasCola = new Set(cola.filter(i => i.kind === 'anulacion').map(i => (i.payload as { ventaId: string }).ventaId));
-      const ventasCola = cola.filter(i => i.kind === 'venta').map(i => i.payload as OfflineVentaPayload)
-        .filter(p => p.usuario === cajero.nombre && p.fecha >= desde.getTime() && !idsVenta.has(p.ventaId))
-        .map(p => ({ id: p.ventaId, total: p.total, metodo_pago: p.metodoPago, fiado: p.fiado, anulada: anuladasCola.has(p.ventaId), descuento: p.descuento }));
-      const movsCola = cola.filter(i => i.kind === 'caja_mov').map(i => i.payload as unknown as CajaMov & { id: string; turno_desde: string })
-        .filter(m => m.turno_desde === turnoDesde);
-      const movsServer = [...(rm.data ?? []), ...(rd.data ?? [])] as (CajaMov & { id: string })[];
-      // Una anulación en efectivo todavía en la cola: la salida se anota al subir, pero la plata ya se devolvió.
-      const devolucionesCola = [...ventasServer, ...ventasCola]
-        .filter(v => anuladasCola.has(v.id) && !v.anulada && !v.fiado && v.metodo_pago === 'efectivo')
-        .map(v => ({ id: `cola-${v.id}`, tipo: 'egreso' as const, monto: Number(v.total) }));
-      const idsMov = new Set(movsServer.map(m => m.id));
-
-      setSinInternet(!!(rv.error || rm.error || rd.error));
-      setVentas([...ventasServer.map(v => (anuladasCola.has(v.id) ? { ...v, anulada: true } : v)), ...ventasCola]);
-      setMovs([...movsServer, ...movsCola.filter(m => !idsMov.has(m.id)), ...devolucionesCola]);
+      const d = await datosDelTurno({
+        comercio_id: comercio.id, sucursal_id: sucursalActiva?.id ?? null, cajero_nombre: cajero.nombre,
+        desde: desde.toISOString(), hasta: new Date().toISOString(),
+      });
+      setSinInternet(!!d.error);
+      setVentas(d.ventas);
+      setMovs(d.movs);
       setLoading(false);
-  }, [comercio, cajero, desde]);
+  }, [comercio, sucursalActiva, cajero, desde]);
   useEffect(() => { void cargar(); }, [cargar]);
   useAlVolver(() => { setLoading(true); void cargar(); }); // volvió a vender y entró de nuevo: contaba lo de antes
 
@@ -114,13 +82,8 @@ const CajeroCierrePage: React.FC = () => {
       cajero_nombre: cajero.nombre,
       desde: desde.toISOString(),
       hasta: new Date().toISOString(),
-      ventas_cant: validas.length,
-      total,
-      fondo_inicial: fondoNum,
-      efectivo_esperado: esperado,
-      efectivo_contado: contadoNum,
-      diferencia,
-      metodos: porMetodo,
+      ...cuentaDelCierre(ventas, movs, parseMonto(fondo) || 0, contadoNum),
+      ...(sinInternet ? { sinCuenta: true } : {}),
     });
     setCerrando(false);
     if (!r.ok) {
@@ -144,22 +107,20 @@ const CajeroCierrePage: React.FC = () => {
 
         {loading ? (
           <><Skeleton height={90} style={{ marginBottom: 8 }} /><Skeleton height={140} /></>
-        ) : sinInternet ? (
-          /* Sin internet no se sabe lo que ya subió: cerraba con "Sobran $X" y ese número quedaba guardado a su nombre. */
-          <Card>
-            <p role="alert" style={{ fontSize: 18, fontWeight: 700, margin: '0 0 8px' }}>Para cerrar la caja hace falta internet</p>
-            <p style={{ fontSize: 16, color: 'var(--text-2)', lineHeight: 1.5, margin: '0 0 14px' }}>
-              Sin internet no se puede saber cuánto se vendió en el turno, y la cuenta daría mal. No se perdió nada:
-              podés salir ahora y cerrar la caja la próxima vez que entres. El turno sigue abierto.
-            </p>
-            <Button fullWidth size="lg" onClick={() => { setLoading(true); void cargar(); }}>Probar de nuevo</Button>
-            <Button fullWidth size="lg" variant="secondary" onClick={() => cerrarTurno()} style={{ marginTop: 8 }}>Salir sin cerrar la caja</Button>
-            <Button fullWidth variant="ghost" onClick={() => history.goBack()} style={{ marginTop: 8 }}>Volver</Button>
-          </Card>
         ) : (
           <>
+            {/* Sin internet no se sabe lo que ya subió: se cuenta la plata y la cuenta se completa al subir (lib/outbox.ts). */}
+            {sinInternet && (
+              <Card style={{ marginBottom: 14 }}>
+                <p role="status" style={{ fontSize: 18, fontWeight: 700, margin: '0 0 8px' }}>No hay internet, pero podés cerrar igual</p>
+                <p style={{ fontSize: 16, color: 'var(--text-2)', lineHeight: 1.5, margin: '0 0 14px' }}>
+                  Contá el efectivo y anotalo. Cuando vuelva internet, la app suma sola lo que se vendió y completa el cierre.
+                </p>
+                <Button fullWidth variant="secondary" onClick={() => { setLoading(true); void cargar(); }}>Probar de nuevo</Button>
+              </Card>
+            )}
             {/* Resumen del turno */}
-            <Card style={{ marginBottom: 14 }}>
+            {!sinInternet && <Card style={{ marginBottom: 14 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 10 }}>
                 <span style={{ fontSize: 16, color: 'var(--text-2)' }}>Ventas del turno</span>
                 <span style={{ fontWeight: 700, fontFamily: 'var(--font-mono)' }}>{validas.length}</span>
@@ -181,7 +142,7 @@ const CajeroCierrePage: React.FC = () => {
                   <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 600 }}>{formatMoney(descuentos)}</span>
                 </div>
               )}
-            </Card>
+            </Card>}
 
             {/* Arqueo */}
             <Card>
@@ -199,6 +160,7 @@ const CajeroCierrePage: React.FC = () => {
                 </>
               )}
 
+              {!sinInternet && <>
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 16, marginBottom: 4 }}>
                 <span style={{ color: 'var(--text-2)' }}>Efectivo de ventas</span>
                 <span style={{ fontFamily: 'var(--font-mono)' }}>{formatMoney(efectivoVentas)}</span>
@@ -219,6 +181,7 @@ const CajeroCierrePage: React.FC = () => {
                 <span style={{ color: 'var(--text-2)', fontWeight: 600 }}>Efectivo esperado</span>
                 <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 700 }}>{formatMoney(esperado)}</span>
               </div>
+              </>}
 
               <label htmlFor="efectivo-contado" style={{ fontSize: 16, color: 'var(--text-2)', display: 'block', marginBottom: 4 }}>Efectivo contado</label>
               <input id="efectivo-contado" className="campo" type="text" inputMode="decimal" value={contado}
@@ -226,7 +189,7 @@ const CajeroCierrePage: React.FC = () => {
                 aria-invalid={!!errorContado} aria-describedby={errorContado ? 'error-contado' : undefined} style={inputStyle} />
               {errorContado && <p id="error-contado" role="alert" style={{ fontSize: 16, fontWeight: 600, color: 'var(--color-danger)', margin: '6px 0 0' }}>{errorContado}</p>}
 
-              {diferencia !== null && (
+              {diferencia !== null && !sinInternet && (
                 <div style={{
                   marginTop: 12, padding: '12px 14px', borderRadius: 'var(--radius)', textAlign: 'center',
                   background: Math.abs(diferencia) < 0.01 ? 'var(--color-primary-bg)' : diferencia > 0 ? 'var(--color-info-bg)' : 'var(--color-danger-bg)',

@@ -3,7 +3,7 @@ import { describe, it, expect, vi } from 'vitest';
 vi.mock('./supabase', () => ({ supabase: {} }));
 vi.mock('./localDb', () => ({}));
 
-import { deltasPendientesPorLote, fusionarCambios, esperaAlta, cambiosSinSubir, marcaNueva, sinCambios, ajustesPorLote, seguimientoDe, quedaCompleta } from './sync';
+import { deltasPendientesPorLote, fusionarCambios, esperaAlta, ajustesEnDuda, cambiosSinSubir, marcaNueva, sinCambios, ajustesPorLote, seguimientoDe, quedaCompleta } from './sync';
 import type { ItemOutbox } from './localDb';
 
 const item = (tabla: string, loteId: string | undefined, cantidad: number): ItemOutbox =>
@@ -80,6 +80,20 @@ describe('esperaAlta', () => {
     expect(esperaAlta(item_('ajuste_stock', 'insert', 'm1', { loteId: 'l-nuevo' }), altas)).toBe(true);
     expect(esperaAlta(item_('movimientos', 'insert', 'm2', { productoId: 'p-nuevo', sucursalId: '' }), altas)).toBe(true);
     expect(esperaAlta(item_('movimientos', 'insert', 'm3', { productoId: 'p-viejo', sucursalId: '' }), altas)).toBe(false);
+  });
+});
+
+describe('ajustesEnDuda', () => {
+  const it_ = (tabla: string, registroId: string, payload: Record<string, unknown> = {}, bloqueado = false) =>
+    ({ id: registroId, tabla, operacion: 'insert', registroId, payload, bloqueado, intentos: 0, creadoEn: 0 }) as unknown as ItemOutbox;
+
+  it('solo frena un ajuste que el servidor pudo haber aplicado', () => {
+    const ajuste = it_('ajuste_stock', 'm1', { loteId: 'l1', comercioId: 'c1' });
+    expect(ajustesEnDuda([ajuste], 'c1')).toBe(true);
+    expect(ajustesEnDuda([it_('ajuste_stock', 'm1', { loteId: 'l1' }, true)], 'c1')).toBe(false); // rechazado
+    expect(ajustesEnDuda([it_('lotes', 'l1', {}, true), ajuste], 'c1')).toBe(false);              // su alta está trabada
+    expect(ajustesEnDuda([ajuste], 'c2')).toBe(false);                                            // de otro comercio
+    expect(ajustesEnDuda([], 'c1')).toBe(false);
   });
 });
 

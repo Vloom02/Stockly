@@ -99,16 +99,23 @@ export const EmpleadoProvider: React.FC<{ children: ReactNode }> = ({ children }
     await openDB();
     try { return JSON.parse((await getLocalSetting(KEY_ABIERTOS)) || '{}'); } catch { return {}; }
   };
-  const empezarTurno = useCallback(async (e: { id: string; legajo: string; nombre: string }) => {
+  const empezarTurno = useCallback(async (e: { id: string; legajo: string; nombre: string }, conInternet = false) => {
     let desde = Date.now();
     try {
       const abiertos = await leerAbiertos();
-      desde = inicioDeTurno(abiertos[e.id], desde);
+      const ahora = desde;
+      desde = inicioDeTurno(abiertos[e.id], ahora);
+      // Si mientras tanto cerró la caja en otro equipo, ese turno ya terminó: seguirlo contaba dos veces lo ya cerrado.
+      if (comercio && conInternet && desde < ahora) {
+        const { data } = await supabase.from('ventas_cierres').select('id').eq('comercio_id', comercio.id)
+          .eq('cajero_legajo', e.legajo).gt('hasta', new Date(desde).toISOString()).limit(1);
+        if (data?.length) desde = ahora;
+      }
       await setLocalSetting(KEY_ABIERTOS, JSON.stringify({ ...abiertos, [e.id]: desde }));
     } catch { /* sin almacenamiento: turno nuevo */ }
     const c: CajeroActivo = { ...e, desde };
     setCajero(c); persistir(c);
-  }, []);
+  }, [comercio]);
 
   // Sin conexión: verificar contra la cache local (PBKDF2, 72 h desde el
   // último login online de ESE legajo). Ver lib/authOffline.ts.
@@ -130,7 +137,7 @@ export const EmpleadoProvider: React.FC<{ children: ReactNode }> = ({ children }
       if (error) return iniciarTurnoOffline(legajo, pass); // error de red, no de credenciales
       const r = data as { ok?: boolean; id?: string; legajo?: string; nombre?: string };
       if (!r?.ok) return 'Esa clave no es. Si te equivocás muchas veces seguidas, se traba unos minutos.';
-      await empezarTurno({ id: r.id!, legajo: r.legajo!, nombre: r.nombre! });
+      await empezarTurno({ id: r.id!, legajo: r.legajo!, nombre: r.nombre! }, true);
       // Renovar el fallback offline de este legajo (72 h).
       guardarCredencialOffline(clavePorLegajo(legajo), pass, { id: r.id, legajo: r.legajo, nombre: r.nombre });
       return null;
