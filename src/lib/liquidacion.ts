@@ -48,7 +48,7 @@ export function precioLiquidacion(precio: number, pct: number, redondeo = 10): n
   // Los precios chicos no se redondean a $10: uno de $4 salía "Liquidar $0". Lo rebajado nunca queda gratis.
   const paso = precio >= redondeo * 10 ? redondeo : 1;
   const final = Math.round(bruto / paso) * paso;
-  return clampPct(pct) < 100 ? Math.max(1, final) : 0;
+  return clampPct(pct) < 100 ? Math.min(precio, Math.max(1, final)) : 0;
 }
 
 export interface SugerenciaLiquidacion {

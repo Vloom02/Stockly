@@ -23,7 +23,8 @@ export interface ResultadoPromos { monto: number; lineas: LineaPromo[]; }
 /** Calcula el descuento por promos para el carrito actual. */
 export function descuentoPromos(cart: CartItem[], promos: Promo[], hoy = new Date().toLocaleDateString('sv-SE')): ResultadoPromos {
   // La oferta por vencer va al final: si un producto tiene las dos, gana esa.
-  const vigentes = promos.filter(p => p.tipo !== 'liquidacion' || (p.hasta ?? '') >= hoy)
+  // Si ya no queda nada de lo que vencía, la rebaja no tapa al 2x1 del mismo producto.
+  const vigentes = promos.filter(p => p.tipo !== 'liquidacion' || ((p.hasta ?? '') >= hoy && p.maxUnidades !== 0))
     .sort((a, b) => Number(a.tipo === 'liquidacion') - Number(b.tipo === 'liquidacion'));
   const porProducto = new Map(vigentes.map(p => [p.productoId, p]));
   const lineas: LineaPromo[] = [];

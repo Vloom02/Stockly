@@ -39,6 +39,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const adminConsultadoPara = useRef<string | null>(null); // es_admin_plataforma: una vez por usuario
   const [cargando, setCargando] = useState(true);
   const [cajeroEnTurno, setCajeroEnTurno] = useState<string | null>(null);
+  const cambiandoClave = useRef(false);
   const cargadoPara = useRef<string | null>(null); // usuario con datos ya traídos del servidor
 
   // Cargar comercio + membresía del usuario logueado
@@ -143,7 +144,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     const { data: { subscription } } = supabase.auth.onAuthStateChange((evento, session) => {
       // El arranque lo resuelve getSession (con el respaldo sin internet): INITIAL_SESSION llega
       // en null cuando el token venció offline y cerraría la sesión.
-      if (!montado || evento === 'INITIAL_SESSION') return;
+      if (!montado || evento === 'INITIAL_SESSION' || cambiandoClave.current) return;
       setSession(session);
       if (session?.user) {
         // Misma cuenta ya cargada: no hay nada que recargar. Si arrancó sin internet, ahora sí. SIGNED_IN también llega
@@ -167,6 +168,17 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       subscription.unsubscribe();
     };
   }, []);
+
+  // Entró con señal floja y no se pudo traer el comercio: se vuelve a pedir solo (antes no se podía vender hasta
+  // minimizar la app y volver).
+  const uidSinComercio = session?.user && !comercio ? session.user.id : null;
+  useEffect(() => {
+    if (!uidSinComercio) return;
+    const t = setInterval(() => {
+      if (navigator.onLine && cargadoPara.current !== uidSinComercio) cargarDatosUsuario(uidSinComercio).catch(() => { /* sigue probando */ });
+    }, 5000);
+    return () => clearInterval(t);
+  }, [uidSinComercio]);
 
   const registrarse = async (email: string, password: string, nombre: string, nombreComercio: string) => {
     const { data, error } = await supabase.auth.signUp({
@@ -194,13 +206,22 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     return {};
   };
 
-  // Con el código queda la sesión abierta y enseguida se guarda la contraseña nueva.
+  // Con el código queda la sesión abierta y enseguida se guarda la contraseña nueva. Recién ahí se entra: si guardarla
+  // fallaba, la app ya había abierto y el error no se veía (quedaba la contraseña vieja sin que nadie se entere).
   const cambiarConCodigo = async (email: string, codigo: string, password: string) => {
-    const { error } = await supabase.auth.verifyOtp({ email, token: codigo, type: 'recovery' });
-    if (error) return { error: traducirError(error.message) };
-    const { error: e2 } = await supabase.auth.updateUser({ password });
-    if (e2) return { error: traducirError(e2.message) };
-    return {};
+    cambiandoClave.current = true;
+    try {
+      const { data, error } = await supabase.auth.verifyOtp({ email, token: codigo, type: 'recovery' });
+      if (error) return { error: traducirError(error.message) };
+      const { error: e2 } = await supabase.auth.updateUser({ password });
+      if (e2 && e2.code !== 'same_password') { // la misma de antes: ya es la que quería
+        await supabase.auth.signOut({ scope: 'local' }).catch(() => {});
+        return { error: `La contraseña nueva no se guardó: ${traducirError(e2.message)} Tocá "Mandarme otro código" y probá de nuevo.` };
+      }
+      setSession(data.session);
+      if (data.user) await cargarDatosUsuario(data.user.id).catch(e => console.warn('No se pudieron cargar datos del usuario', e));
+      return {};
+    } finally { cambiandoClave.current = false; }
   };
 
   const cerrarSesion = async () => {
@@ -313,6 +334,7 @@ function traducirError(msg: string): string {
   if (msg.includes('Email not confirmed')) return 'Confirmá tu email antes de iniciar sesión';
   if (msg.includes('Token has expired or is invalid')) return 'El código no es correcto o ya venció. Pedí uno nuevo.';
   if (msg.includes('security purposes') || msg.includes('rate limit')) return 'Esperá un minuto antes de pedir otro código.';
+  if (/failed to fetch|networkerror|load failed|timeout|aborted/i.test(msg)) return 'Sin internet. Conectate y probá de nuevo.';
   if (msg.includes('should be different')) return 'La contraseña nueva tiene que ser distinta de la anterior.';
   return msg;
 }

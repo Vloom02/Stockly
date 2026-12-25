@@ -38,7 +38,9 @@ export async function guardarCredencialOffline(clave: string, secreto: string, e
     const hash = await pbkdf2(secreto, salt);
     const e: Entrada = { salt, hash, exp: Date.now() + VIGENCIA_MS, extra };
     await setLocalSetting(clave, JSON.stringify(e));
-    // Los fallos no se perdonan al entrar con internet: cada entrada del dueño regalaba otra tanda de intentos.
+    // Los fallos no se perdonan al entrar con internet: cada entrada del dueño regalaba otra tanda de intentos. Pero si ya
+    // habían llegado al tope (la clave se borró), quedan en el primer bloqueo: si no, un solo error la borraba otra vez.
+    if ((await leerFallos(clave)).n >= FALLOS_MAXIMOS) await setLocalSetting(claveFallos(clave), JSON.stringify({ n: FALLOS_POR_BLOQUEO, hasta: 0 }));
     await setLocalSetting(CLAVE_HORA, String(Date.now())); // con internet la hora es creíble
   } catch { /* sin cache no hay fallback offline, pero el login online no se rompe */ }
 }

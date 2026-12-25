@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { parseMonto, formatearPlata, billetesSugeridos } from './numeros';
+import { parseMonto, formatearPlata, billetesSugeridos, leerUnidades } from './numeros';
 
 describe('billetesSugeridos', () => {
   it('propone los redondeos que siguen al total, de menor a mayor', () => {
@@ -44,5 +44,14 @@ describe('formatearPlata', () => {
     expect(formatearPlata(999.5)).toBe('$999,50');
     expect(formatearPlata(-200)).toBe('-$200');
     expect(formatearPlata(1234567.891)).toBe('$1.234.567,89');
+  });
+});
+
+describe('leerUnidades', () => {
+  it('enteros con o sin punto de miles; lo demás no es una cantidad', () => {
+    expect(leerUnidades('12')).toBe(12);
+    expect(leerUnidades('1.200')).toBe(1200);
+    expect(leerUnidades('1,5')).toBeNaN();
+    expect(leerUnidades('doce')).toBeNaN();
   });
 });

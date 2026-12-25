@@ -25,7 +25,11 @@ export function openDB(): Promise<IDBDatabase> {
       if (!d.objectStoreNames.contains('settings'))  d.createObjectStore('settings',  { keyPath: 'k' });
       if (!d.objectStoreNames.contains('outbox'))    d.createObjectStore('outbox',    { keyPath: 'id', autoIncrement: true });
     };
-    r.onsuccess = (e) => { db = (e.target as IDBOpenDBRequest).result; res(db!); };
+    r.onsuccess = (e) => {
+      db = (e.target as IDBOpenDBRequest).result;
+      db.onclose = () => { db = null; openDB().catch(() => { /* se reintenta en la próxima */ }); }; // ver lib/localDb.ts
+      res(db);
+    };
     r.onerror   = () => rej(r.error);
   });
 }
@@ -33,16 +37,21 @@ export function openDB(): Promise<IDBDatabase> {
 const tx = (s: string, m: IDBTransactionMode = 'readonly') => db!.transaction(s, m).objectStore(s);
 export const idbGetAll = <T,>(s: string): Promise<T[]> =>
   new Promise((res, rej) => { const r = tx(s).getAll(); r.onsuccess = () => res(r.result as T[]); r.onerror = () => rej(r.error); });
-export const idbGet = <T,>(s: string, k: IDBValidKey): Promise<T|undefined> =>
+const idbGet = <T,>(s: string, k: IDBValidKey): Promise<T|undefined> =>
   new Promise((res, rej) => { const r = tx(s).get(k); r.onsuccess = () => res(r.result as T); r.onerror = () => rej(r.error); });
-export const idbPut = <T,>(s: string, o: T): Promise<void> =>
-  new Promise((res, rej) => { const r = tx(s,'readwrite').put(o); r.onsuccess = () => res(); r.onerror = () => rej(r.error); });
-export const idbAdd = <T,>(s: string, o: T): Promise<void> =>
-  new Promise((res, rej) => { const r = tx(s,'readwrite').add(o); r.onsuccess = () => res(); r.onerror = () => rej(r.error); });
-export const idbDelete = (s: string, k: IDBValidKey): Promise<void> =>
-  new Promise((res, rej) => { const r = tx(s,'readwrite').delete(k); r.onsuccess = () => res(); r.onerror = () => rej(r.error); });
-export const idbClear = (s: string): Promise<void> =>
-  new Promise((res, rej) => { const r = tx(s,'readwrite').clear(); r.onsuccess = () => res(); r.onerror = () => rej(r.error); });
+// Resuelve cuando la transacción quedó escrita: con `onsuccess`, en una tablet sin espacio decía "Venta guardada", se
+// vaciaba el carrito y la venta se perdía al deshacerse la transacción.
+const escribir = (s: string, hacer: (o: IDBObjectStore) => void): Promise<void> =>
+  new Promise((res, rej) => {
+    const o = tx(s, 'readwrite');
+    const t = o.transaction;
+    t.oncomplete = () => res(); t.onerror = () => rej(t.error); t.onabort = () => rej(t.error);
+    hacer(o);
+  });
+export const idbPut = <T,>(s: string, o: T): Promise<void> => escribir(s, x => { x.put(o); });
+const idbAdd = <T,>(s: string, o: T): Promise<void> => escribir(s, x => { x.add(o); });
+export const idbDelete = (s: string, k: IDBValidKey): Promise<void> => escribir(s, x => { x.delete(k); });
+export const idbClear = (s: string): Promise<void> => escribir(s, x => { x.clear(); });
 
 export async function enqueueOutbox(kind: OutboxItem['kind'], payload: unknown): Promise<void> {
   await idbAdd('outbox', { kind, payload, createdAt: Date.now(), retries: 0 });
@@ -137,7 +146,8 @@ export function esErrorPermanente(msg?: string): boolean {
   if (!msg) return false;
   const m = msg.toLowerCase();
   return ['no pertenece', 'no autorizado', 'permission denied', 'row-level security',
-          'violates', 'duplicate key', 'invalid input', 'constraint', 'inexistente', 'inválid']
+          'violates', 'duplicate key', 'invalid input', 'constraint', 'inexistente', 'inválid',
+          'out of range', 'overflow']
     .some(p => m.includes(p));
 }
 
@@ -181,9 +191,6 @@ export async function flushOutbox(esperan: Set<string> = new Set()): Promise<num
           })(),
           new Promise<never>((_, rej) => setTimeout(() => rej(new Error('Timeout (20 s)')), 20000)),
         ]);
-        // La venta ya quedó en el servidor: borrar su copia local para que no siga
-        // contando en "ventas de hoy" offline los días siguientes (store 'ventas').
-        if (item.kind === 'venta') await idbDelete('ventas', (item.payload as OfflineVentaPayload).ventaId);
         await idbDelete('outbox', item.id!);
         processed++;
       } catch (err) {
@@ -199,12 +206,6 @@ export async function flushOutbox(esperan: Set<string> = new Set()): Promise<num
     flushing = false;
   }
   return processed;
-}
-
-// Cantidad de ventas en cuarentena (para mostrar en la UI).
-export async function contarBloqueados(): Promise<number> {
-  const items: OutboxItem[] = await idbGetAll('outbox');
-  return items.filter(i => i.bloqueado).length;
 }
 
 // Saca de cuarentena todas las ventas para reintentarlas.
@@ -298,21 +299,6 @@ export async function guardarFilaCaja(kind: 'cierre' | 'caja_mov', fila: FilaCaj
 export async function filasCajaEnCola(kind: 'cierre' | 'caja_mov'): Promise<FilaCaja[]> {
   await openDB();
   return (await idbGetAll<OutboxItem>('outbox')).filter(i => i.kind === kind).map(i => i.payload as FilaCaja);
-}
-
-/**
- * Ventas locales (offline) que son de HOY según el reloj del dispositivo.
- * La copia offline guarda `fecha` como epoch ms. Se usa solo sin internet; con
- * conexión, "ventas de hoy" sale del servidor filtrada por fecha.
- */
-export function ventasLocalesDeHoy<T extends { fecha: number | string }>(items: T[], ahora: Date = new Date()): T[] {
-  const inicio = new Date(ahora); inicio.setHours(0, 0, 0, 0);
-  const desde = inicio.getTime();
-  const hasta = desde + 24 * 60 * 60 * 1000;
-  return items.filter((v) => {
-    const t = typeof v.fecha === 'number' ? v.fecha : new Date(v.fecha).getTime();
-    return Number.isFinite(t) && t >= desde && t < hasta;
-  });
 }
 
 export async function getLocalSetting(k: string): Promise<string> {

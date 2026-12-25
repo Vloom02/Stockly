@@ -1,6 +1,7 @@
 import { Producto, Lote, Sucursal, Movimiento } from '../types';
-import { openDB as abrirVentasDB, idbGetAll as ventasGetAll, idbClear as ventasClear } from '../ventas/lib/outbox';
-import { almacenGet, almacenSet } from './almacen';
+import { openDB as abrirVentasDB, idbGetAll as ventasGetAll, idbClear as ventasClear, idbPut as ventasPut } from '../ventas/lib/outbox';
+import type { OutboxItem } from '../ventas/types';
+import { almacenGet, almacenRemove, almacenSet } from './almacen';
 
 /**
  * Capa de persistencia local (IndexedDB).
@@ -51,7 +52,12 @@ export function abrirDB(): Promise<IDBDatabase> {
         d.createObjectStore('meta', { keyPath: 'k' });
       }
     };
-    r.onsuccess = (e) => { db = (e.target as IDBOpenDBRequest).result; res(db!); };
+    r.onsuccess = (e) => {
+      db = (e.target as IDBOpenDBRequest).result;
+      // Android puede cerrar la base (limpieza de almacenamiento): se reabre, si no toda escritura fallaba hasta reabrir la app.
+      db.onclose = () => { db = null; abrirDB().catch(() => { /* se reintenta en la próxima */ }); };
+      res(db);
+    };
     r.onerror = () => rej(r.error);
   });
 }
@@ -70,41 +76,29 @@ export function getAll<T>(tabla: string): Promise<T[]> {
   });
 }
 
-export function put<T>(tabla: string, obj: T): Promise<void> {
+/** Resuelve recién cuando la transacción quedó escrita. Con `onsuccess` del pedido, en un equipo sin espacio decía
+ *  "guardado" y la transacción se deshacía después. */
+function escribir(tabla: string, hacer: (s: IDBObjectStore) => void): Promise<void> {
   return new Promise((res, rej) => {
-    const r = store(tabla, 'readwrite').put(obj);
-    r.onsuccess = () => res();
-    r.onerror = () => rej(r.error);
+    const s = store(tabla, 'readwrite');
+    const t = s.transaction;
+    t.oncomplete = () => res();
+    t.onerror = () => rej(t.error);
+    t.onabort = () => rej(t.error);
+    hacer(s);
   });
 }
+
+export const put = <T>(tabla: string, obj: T): Promise<void> => escribir(tabla, s => { s.put(obj); });
 
 /** Varios de una vez, en una sola transacción: fila por fila, bajar 3.000 lotes tardaba 5 veces más. */
 export function putVarios<T>(tabla: string, objs: T[]): Promise<void> {
   if (objs.length === 0) return Promise.resolve();
-  return new Promise((res, rej) => {
-    const s = store(tabla, 'readwrite');
-    for (const o of objs) s.put(o);
-    s.transaction.oncomplete = () => res();
-    s.transaction.onerror = () => rej(s.transaction.error);
-    s.transaction.onabort = () => rej(s.transaction.error);
-  });
+  return escribir(tabla, s => { for (const o of objs) s.put(o); });
 }
 
-export function del(tabla: string, id: string): Promise<void> {
-  return new Promise((res, rej) => {
-    const r = store(tabla, 'readwrite').delete(id);
-    r.onsuccess = () => res();
-    r.onerror = () => rej(r.error);
-  });
-}
-
-export function clearTabla(tabla: string): Promise<void> {
-  return new Promise((res, rej) => {
-    const r = store(tabla, 'readwrite').clear();
-    r.onsuccess = () => res();
-    r.onerror = () => rej(r.error);
-  });
-}
+export const del = (tabla: string, id: string): Promise<void> => escribir(tabla, s => { s.delete(id); });
+export const clearTabla = (tabla: string): Promise<void> => escribir(tabla, s => { s.clear(); });
 
 // ─── Outbox (cola de cambios pendientes) ────────────────────────────────────
 // creadoEn ordena la cola: dos cambios en el mismo milisegundo (o con el reloj atrasado) quedaban en cualquier
@@ -118,16 +112,6 @@ export function creadoEnNuevo(): number {
 }
 
 type NuevoItem = Omit<ItemOutbox, 'id' | 'intentos' | 'creadoEn'>;
-
-export function encolar(item: NuevoItem): Promise<void> {
-  const completo: ItemOutbox = {
-    ...item,
-    id: crypto.randomUUID(),
-    intentos: 0,
-    creadoEn: creadoEnNuevo(),
-  };
-  return put('outbox', completo);
-}
 
 /** Guarda (o borra, con obj null) el registro y encola su cambio en UNA transacción: si la app se
  *  cierra en el medio no queda un cambio en pantalla que nunca sube, ni uno encolado que no está.
@@ -226,6 +210,27 @@ export async function contarSinSubir(): Promise<number> {
   await abrirDB();
   await abrirVentasDB();
   return (await getAll('outbox')).length + (await ventasGetAll('outbox')).length;
+}
+
+// Lo que quedó sin subir de una cuenta cuando entra otra en el mismo equipo (la sesión se cortó sola): se aparta y vuelve a
+// la cola cuando esa cuenta entra de nuevo. Antes se borraba sin avisar.
+const claveApartada = (comercioId: string) => `stockly:cola-apartada:${comercioId}`;
+
+export async function apartarColas(comercioId: string): Promise<void> {
+  const mercaderia = await getAll<ItemOutbox>('outbox');
+  await abrirVentasDB();
+  const ventas = await ventasGetAll<OutboxItem>('outbox');
+  if (mercaderia.length + ventas.length > 0) almacenSet(claveApartada(comercioId), JSON.stringify({ mercaderia, ventas }));
+}
+
+export async function reponerColas(comercioId: string): Promise<void> {
+  const g = almacenGet(claveApartada(comercioId));
+  if (!g) return;
+  const { mercaderia, ventas } = JSON.parse(g) as { mercaderia: ItemOutbox[]; ventas: OutboxItem[] };
+  await putVarios('outbox', mercaderia);
+  await abrirVentasDB();
+  for (const v of ventas) await ventasPut('outbox', v);
+  almacenRemove(claveApartada(comercioId));
 }
 
 export async function limpiarTodoLocal(): Promise<void> {

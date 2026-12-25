@@ -6,9 +6,10 @@
 import type { LoteConProducto, Movimiento, Producto } from '../types';
 import { etiquetaNivel } from './vencimientos';
 
-function celda(v: string | number | undefined | null): string {
+export function celda(v: string | number | undefined | null): string {
   if (v === undefined || v === null) return '';
-  let s = String(v);
+  // Con coma y a centavos: "1234.5" el Excel de acá lo tomaba como texto, y 0.1+0.2 salía con 17 decimales.
+  let s = typeof v === 'number' ? String(Math.round(v * 100) / 100).replace('.', ',') : v;
   // CSV injection: un texto que empieza con = + - @ o tab lo interpreta Excel
   // como fórmula (p.ej. un producto llamado "=HYPERLINK(...)"). Se neutraliza
   // anteponiendo apóstrofe. Solo aplica a strings; los números quedan intactos.

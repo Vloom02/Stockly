@@ -78,7 +78,9 @@ export const OwnerProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       setUnlocked(false);
       setLoading(false);
     })();
-  }, [comercio]);
+    // Por el id: si solo cambia el nombre o el plan del comercio, el dueño no tiene que volver a poner la clave.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [comercio?.id]);
 
   const clearTimer = () => {
     if (timerRef.current) { clearTimeout(timerRef.current); timerRef.current = null; }
@@ -91,9 +93,11 @@ export const OwnerProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     setUnlocked(false);
   }, []);
 
+  const ultimoUso = useRef(0);
   const keepAlive = useCallback(() => {
     if (!isUnlocked) return;
     clearTimer();
+    ultimoUso.current = Date.now();
     const total = lockMin * 60 * 1000;
     avisoRef.current = setTimeout(() => setAvisoBloqueo(true), total - AVISO_SEG * 1000);
     timerRef.current = setTimeout(() => { setAvisoBloqueo(false); setUnlocked(false); }, total);
@@ -105,6 +109,14 @@ export const OwnerProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     if (isUnlocked) keepAlive();
     return clearTimer;
   }, [isUnlocked, keepAlive]);
+
+  // En segundo plano Android congela los temporizadores: al volver después de horas seguía abierto.
+  useEffect(() => {
+    if (!isUnlocked) return;
+    const alVolver = () => { if (!document.hidden && Date.now() - ultimoUso.current >= lockMin * 60 * 1000) lock(); };
+    document.addEventListener('visibilitychange', alVolver);
+    return () => document.removeEventListener('visibilitychange', alVolver);
+  }, [isUnlocked, lockMin, lock]);
 
   const setPin = useCallback(async (pin: string) => {
     if (!comercio || pin.length < 4) return false;

@@ -46,3 +46,23 @@ export function arqueo(ventas: VentaCaja[], movs: MovCaja[], fondoManual = 0): A
   const egresos = movs.filter(m => m.tipo === 'egreso').reduce((s, m) => s + Number(m.monto), 0);
   return { fondo, ventasEfectivo, ingresos, egresos, esperado: fondo + ventasEfectivo + ingresos - egresos };
 }
+
+/** Principio y fin del turno que va de la hora `desde` a la hora `hasta` (la noche cruza la medianoche): el que está en
+ *  curso o el último que ya empezó. A la mañana, "Tarde" es la de ayer: antes mostraba la de hoy, que siempre estaba vacía. */
+export function rangoDeTurno(desde: number, hasta: number, ahora: Date): { inicio: Date; fin: Date } {
+  const inicio = new Date(ahora);
+  inicio.setHours(desde, 0, 0, 0);
+  if (inicio > ahora) inicio.setDate(inicio.getDate() - 1);
+  const fin = new Date(inicio);
+  if (hasta <= desde) fin.setDate(fin.getDate() + 1);
+  fin.setHours(hasta, 0, 0, 0);
+  return { inicio, fin };
+}
+
+const TURNO_MAX_MS = 20 * 60 * 60 * 1000;
+/** Desde cuándo cuenta el turno al entrar. El turno termina cuando se cierra la caja: quien sale sin cerrarla y vuelve a
+ *  entrar sigue con el mismo (antes empezaba de cero y lo vendido hasta ahí no entraba en ningún cierre).
+ *  Con tope de 20 h, para que quien nunca cierra la caja no arrastre las ventas de toda la semana. */
+export function inicioDeTurno(abierto: number | undefined, ahora: number): number {
+  return abierto && abierto <= ahora && ahora - abierto < TURNO_MAX_MS ? abierto : ahora;
+}
