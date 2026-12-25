@@ -9,9 +9,10 @@ import { supabase } from '../lib/supabase';
 import { useAuth } from '../context/AuthContext';
 import { useEmpleado } from '../context/EmpleadoContext';
 import { formatMoney } from '../context/VentasContext';
-import { Card, Button } from '../components/ui';
+import { Card, Button, Input, Opciones } from '../components/ui';
 
 import { parseMonto } from '../../lib/numeros';
+import { hora24 } from '../../lib/vencimientos';
 import { guardarFilaCaja, filasCajaEnCola } from '../lib/outbox';
 export interface CajaMov { id: string; tipo: 'apertura' | 'ingreso' | 'egreso'; monto: number; motivo: string | null; fecha: string; }
 
@@ -127,39 +128,32 @@ const CajaTurnoPage: React.FC = () => {
 
         {/* Nuevo movimiento */}
         <Card style={{ marginBottom: 14 }}>
-          <div style={{ fontSize: 16, fontWeight: 700, marginBottom: 10 }}>Registrar movimiento</div>
-          <div style={{ display: 'flex', gap: 8, marginBottom: 10 }}>
-            {(['ingreso', 'egreso'] as const).map(t => (
-              <button key={t} type="button" onClick={() => setTipo(t)}
-                style={{ flex: 1, padding: 10, minHeight: 48, borderRadius: 'var(--radius)', cursor: 'pointer', fontFamily: 'inherit', fontSize: 16, fontWeight: 600,
-                  border: tipo === t ? '1.5px solid var(--color-primary)' : '2px solid transparent', boxShadow: 'var(--shadow-sm)',
-                  background: tipo === t ? 'var(--color-primary-bg)' : 'var(--surface)',
-                  color: tipo === t ? 'var(--color-primary-dark)' : 'var(--text-2)' }}>
-                {t === 'ingreso' ? '+ Ingreso' : '− Egreso'}
-              </button>
-            ))}
+          <div style={{ fontSize: 16, fontWeight: 700, marginBottom: 10 }}>Anotar plata que entra o sale</div>
+          <div style={{ marginBottom: 12 }}>
+            <Opciones etiqueta="Entrada o salida" columnas={2} valor={tipo} onChange={v => setTipo(v as 'ingreso' | 'egreso')}
+              opciones={[{ valor: 'ingreso', etiqueta: 'Entró plata' }, { valor: 'egreso', etiqueta: 'Salió plata' }]} />
           </div>
-          <input className="campo" type="text" inputMode="decimal" value={monto} onChange={e => setMonto(e.target.value)} placeholder="Monto" style={{ ...inputStyle, marginBottom: 8 }} />
-          <input className="campo" value={motivo} onChange={e => setMotivo(e.target.value)} placeholder="Motivo (ej: cambio, retiro, pago proveedor)" style={{ ...inputStyle, marginBottom: 10 }} />
-          <Button fullWidth onClick={guardarMov} loading={busy}>Agregar {tipo}</Button>
+          <Input label="¿Cuánta plata?" inputMode="decimal" value={monto} onChange={setMonto} placeholder="Ej: 2.000" />
+          <Input label="¿Por qué? (opcional)" value={motivo} onChange={setMotivo} placeholder="Ej: cambio, pago a proveedor" />
+          <Button fullWidth onClick={guardarMov} loading={busy}>{tipo === 'ingreso' ? 'Anotar entrada' : 'Anotar salida'}</Button>
         </Card>
 
         {/* Resumen + lista */}
         <Card>
           <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
-            <span style={{ fontSize: 16, color: 'var(--text-2)' }}>Efectivo de movimientos</span>
+            <span style={{ fontSize: 16, color: 'var(--text-2)' }}>Efectivo sin contar las ventas</span>
             <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 700 }}>{formatMoney(enCaja)}</span>
           </div>
-          <p style={{ fontSize: 16, color: 'var(--text-3)', margin: '0 0 8px' }}>(apertura + ingresos − egresos; sin contar las ventas)</p>
+          <p style={{ fontSize: 16, color: 'var(--text-3)', margin: '0 0 8px' }}>Lo que había al abrir, más lo que entró, menos lo que salió.</p>
           {movs.filter(m => m.tipo !== 'apertura').length === 0 ? (
-            <p style={{ fontSize: 16, color: 'var(--text-3)', textAlign: 'center', padding: 10 }}>Sin movimientos todavía.</p>
+            <p style={{ fontSize: 16, color: 'var(--text-3)', textAlign: 'center', padding: 10 }}>Todavía no anotaste nada.</p>
           ) : movs.filter(m => m.tipo !== 'apertura').map(m => (
             <div key={m.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '7px 0', borderTop: '1px solid var(--border)' }}>
               <div>
                 <span style={{ fontSize: 16, fontWeight: 600, color: m.tipo === 'ingreso' ? 'var(--color-primary-dark)' : 'var(--color-danger)' }}>
-                  {m.tipo === 'ingreso' ? '+' : '−'} {m.motivo || (m.tipo === 'ingreso' ? 'Ingreso' : 'Egreso')}
+                  {m.tipo === 'ingreso' ? '+' : '−'} {m.motivo || (m.tipo === 'ingreso' ? 'Entrada' : 'Salida')}
                 </span>
-                <div style={{ fontSize: 16, color: 'var(--text-3)' }}>{new Date(m.fecha).toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' })}</div>
+                <div style={{ fontSize: 16, color: 'var(--text-3)' }}>{hora24(new Date(m.fecha))}</div>
               </div>
               <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 700, color: m.tipo === 'ingreso' ? 'var(--color-primary-dark)' : 'var(--color-danger)' }}>
                 {m.tipo === 'ingreso' ? '+' : '−'}{formatMoney(m.monto)}

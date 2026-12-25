@@ -44,8 +44,7 @@ const MasPage: React.FC = () => {
   return (
     <IonContent style={{ '--background': 'var(--bg)' } as React.CSSProperties}>
       <div style={{ padding: 'var(--space-4)', maxWidth: 520, margin: '0 auto', paddingBottom: 'calc(96px + var(--sab,env(safe-area-inset-bottom)))', paddingTop: 'calc(var(--space-4) + var(--ion-safe-area-top, 0px))' }}>
-        <BotonVolver a="/ventas" />
-        <h1 style={{ fontSize: 20, fontWeight: 700, marginBottom: 2 }}>Caja y ventas</h1>
+        <BotonVolver a="/ventas" titulo="Caja y ventas" />
         <p style={{ fontSize: 16, color: 'var(--text-2)', marginBottom: 16 }}>
           {cajero && !cajero.admin ? `Estás en tu turno, ${cajero.nombre}` : 'Opciones del dueño (piden la clave)'}
         </p>

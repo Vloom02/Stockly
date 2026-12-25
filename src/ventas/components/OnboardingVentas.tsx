@@ -17,7 +17,7 @@ const KEY = 'onboarding-ventas';
 const PASOS = [
   { Icono: IcoShoppingCartIcon, titulo: 'Vendé en segundos', texto: 'Escaneá el código o buscá por nombre. Se arma el carrito y descontás stock con un toque.' },
   { Icono: IcoCubeIcon, titulo: 'Stock siempre al día', texto: 'Cada venta descuenta la mercadería, empezando por lo que vence antes. La cargás una vez en Mercadería y ya queda para vender.' },
-  { Icono: IcoBanknotesIcon, titulo: 'Caja y reportes', texto: 'Cerrá la caja en cada turno contando la plata, y mirá cuánto vendiste en el Resumen del día.' },
+  { Icono: IcoBanknotesIcon, titulo: 'Caja y reportes', texto: 'Cerrá la caja en cada turno contando la plata, y mirá cuánto vendiste en Resúmenes.' },
 ];
 
 const OnboardingVentas: React.FC = () => {

@@ -42,6 +42,7 @@ const ResumenesPage: React.FC = () => {
     let vigente = true;
     setVentas('cargando');
     (async () => {
+      setCierres([]); // los del período anterior quedaban sumados si estos no se podían traer
       if (!comercio || !sucursalId || !navigator.onLine) { setVentas(null); return; }
       try {
         const desde = rango.anterior.desde.toISOString(), hasta = rango.hasta.toISOString();
@@ -149,7 +150,9 @@ const ResumenesPage: React.FC = () => {
         {!cargando && !v && (
           <div className="tarjeta" role="status" style={{ display: 'flex', gap: 12, alignItems: 'center', padding: 16, marginBottom: 16, background: 'var(--level-aviso-bg)', color: 'var(--level-aviso-fg)' }}>
             <WifiIcon width={26} height={26} style={{ flexShrink: 0 }} />
-            <span style={{ fontSize: 17, fontWeight: 600 }}>Sin internet no se pueden ver las ventas. Lo de la mercadería sí está al día.</span>
+            <span style={{ flex: 1, fontSize: 17, fontWeight: 600 }}>{navigator.onLine ? 'No se pudieron traer las ventas.' : 'Sin internet no se pueden ver las ventas.'} Lo de la mercadería sí está al día.</span>
+            <button type="button" onClick={() => setRecarga(n => n + 1)} className="pressable boton-blanco"
+              style={{ flexShrink: 0, minHeight: 48, padding: '0 16px', border: 'none', borderRadius: 'var(--radius)', fontSize: 17, fontWeight: 700, fontFamily: 'inherit', cursor: 'pointer' }}>Probar de nuevo</button>
           </div>
         )}
 

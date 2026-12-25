@@ -40,65 +40,6 @@ export interface Producto {
   activo: boolean;
 }
 
-// Stock físico real (de Stockly). La venta lo descuenta por FEFO.
-export interface Lote {
-  id: string;
-  comercio_id: string;
-  producto_id: string;
-  sucursal_id: string;
-  cantidad: number;
-  fecha_vencimiento: string | null;   // ISO date
-  dias_aviso?: number;
-  fecha_ingreso?: string;
-  proveedor?: string;
-  numero_lote?: string;
-  retirado: boolean;
-}
-
-// Audit log de stock (de Stockly). La venta inserta tipo='retiro_venta'.
-export interface Movimiento {
-  id?: string;
-  comercio_id: string;
-  lote_id: string;
-  producto_id: string;
-  sucursal_id: string;
-  tipo: 'ingreso' | 'retiro_venta' | 'retiro_manual' | 'ajuste' | 'vencimiento';
-  cantidad: number;
-  cantidad_anterior: number;
-  cantidad_nueva: number;
-  usuario?: string | null;
-  notas?: string;
-  fecha?: string;
-}
-
-// ─── Tablas propias de ventas (ventas_*) ──────────────────────────────────────
-export interface VentaItem {
-  id?: string;
-  comercio_id: string;
-  venta_id: string;
-  producto_id: string | null;
-  lote_id: string | null;          // de qué lote salió (FEFO)
-  nombre_producto: string;
-  cantidad: number;
-  precio_unit: number;
-  subtotal: number;
-}
-
-export interface Venta {
-  id?: string;
-  comercio_id: string;
-  sucursal_id: string;
-  total: number;
-  descuento: number;
-  metodo_pago: 'efectivo' | 'tarjeta' | 'transferencia' | 'qr';
-  cliente: string;
-  fiado: boolean;
-  usuario: string | null;
-  notas?: string;
-  fecha: number;
-  items: VentaItem[];
-}
-
 // ─── Carrito (en memoria) ──────────────────────────────────────────────────────
 export interface CartItem {
   productoId: string;
@@ -124,7 +65,6 @@ export interface OutboxItem {
 }
 
 // ─── Misc ─────────────────────────────────────────────────────────────────────
-export type Role = 'dueno' | 'empleado';
 export interface HistoryFilters {
   metodoPago: string; cliente: string; dateFrom: string; dateTo: string;
 }

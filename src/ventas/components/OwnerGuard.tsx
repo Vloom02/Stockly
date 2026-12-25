@@ -59,7 +59,7 @@ const OwnerGuard: React.FC<{ children: ReactNode; titulo: string }> = ({ childre
       <div style={{ padding: '16px 16px 0' }}><BotonVolver /></div>
       <div style={{ minHeight: '70vh', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: 32, textAlign: 'center' }}>
         <div style={{ width: 64, height: 64, borderRadius: 'var(--radius-full)', background: 'var(--color-primary-bg)', display: 'flex', alignItems: 'center', justifyContent: 'center', marginBottom: 16 }}>
-          <LockClosedIcon size={30} color="var(--color-primary)" />
+          <LockClosedIcon size={30} color="var(--marca-texto)" />
         </div>
         <h2 style={{ fontSize: 22, fontWeight: 700, marginBottom: 6 }}>{titulo}</h2>
         <p style={{ fontSize: 16, color: 'var(--text-2)', marginBottom: 20, maxWidth: 300, lineHeight: 1.5 }}>

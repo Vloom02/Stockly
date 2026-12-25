@@ -73,7 +73,6 @@ function getButtonStyles(variant: Variant, size: Size, fullWidth?: boolean, disa
     cursor: disabled ? 'not-allowed' : 'pointer',
     opacity: disabled ? 0.5 : 1,
     width: fullWidth ? '100%' : undefined,
-    whiteSpace: 'nowrap',
   };
 
   // Sizes

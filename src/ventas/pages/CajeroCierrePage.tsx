@@ -2,7 +2,8 @@
 // Cierre de caja del CAJERO: al terminar su turno cuenta el efectivo, ve el
 // resumen de SUS ventas, queda registrado (ventas_cierres) y recién ahí sale.
 // ═══════════════════════════════════════════════════════════════════════════
-import React, { useEffect, useMemo, useState } from 'react';
+import { hora24 } from '../../lib/vencimientos';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { IonContent } from '@ionic/react';
 import { useHistory } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
@@ -10,6 +11,7 @@ import { useAuth } from '../context/AuthContext';
 import { useEmpleado } from '../context/EmpleadoContext';
 import { formatMoney } from '../context/VentasContext';
 import { useConfirm } from '../../lib/useConfirm';
+import { useAlVolver } from '../../lib/useAlVolver';
 import { Card, Button, Skeleton } from '../components/ui';
 
 import { parseMonto } from '../../lib/numeros';
@@ -43,8 +45,7 @@ const CajeroCierrePage: React.FC = () => {
   const [errorContado, setErrorContado] = useState('');
   const [cerrando, setCerrando] = useState(false);
 
-  useEffect(() => {
-    (async () => {
+  const cargar = useCallback(async () => {
       if (!comercio || !cajero) { setLoading(false); return; }
       const turnoDesde = new Date(cajero.desde ?? Date.now()).toISOString();
       // shortcut: las ventas se atribuyen por nombre (no hay id del cajero en la venta); dos cajeros
@@ -80,12 +81,13 @@ const CajeroCierrePage: React.FC = () => {
         .map(v => ({ id: `cola-${v.id}`, tipo: 'egreso' as const, monto: Number(v.total) }));
       const idsMov = new Set(movsServer.map(m => m.id));
 
-      setSinInternet(!!(rv.error || rm.error));
+      setSinInternet(!!(rv.error || rm.error || rd.error));
       setVentas([...ventasServer.map(v => (anuladasCola.has(v.id) ? { ...v, anulada: true } : v)), ...ventasCola]);
       setMovs([...movsServer, ...movsCola.filter(m => !idsMov.has(m.id)), ...devolucionesCola]);
       setLoading(false);
-    })();
   }, [comercio, cajero, desde]);
+  useEffect(() => { void cargar(); }, [cargar]);
+  useAlVolver(() => { setLoading(true); void cargar(); }); // volvió a vender y entró de nuevo: contaba lo de antes
 
   const validas = useMemo(() => ventas.filter(v => !v.anulada), [ventas]);
   const total = useMemo(() => validas.reduce((s, v) => s + Number(v.total), 0), [validas]);
@@ -124,7 +126,7 @@ const CajeroCierrePage: React.FC = () => {
     if (!r.ok) {
       if (!(await confirmar(`No se pudo guardar el cierre (${r.error}). ¿Salir del turno igual?`, { okText: 'Salir igual', peligro: true }))) return;
     }
-    cerrarTurno();            // → vuelve a la pantalla de inicio de turno
+    cerrarTurno(true);        // → vuelve a la pantalla de inicio de turno
   };
 
   const inputStyle: React.CSSProperties = {
@@ -137,16 +139,23 @@ const CajeroCierrePage: React.FC = () => {
       <div style={{ padding: 'var(--space-4)', maxWidth: 520, margin: '0 auto', paddingBottom: 'calc(40px + var(--sab,env(safe-area-inset-bottom)))', paddingTop: 'calc(var(--space-4) + var(--ion-safe-area-top, 0px))' }}>
         <h1 style={{ fontSize: 20, fontWeight: 700, marginBottom: 2 }}>Cerrar caja</h1>
         <p style={{ fontSize: 16, color: 'var(--text-2)', marginBottom: 16 }}>
-          Turno de <b>{cajero?.nombre ?? '—'}</b> · desde {desde.toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' })}
+          Turno de <b>{cajero?.nombre ?? '—'}</b> · desde {hora24(desde)}
         </p>
 
-        {sinInternet && !loading && (
-          <p role="status" style={{ fontSize: 16, fontWeight: 600, margin: '0 0 12px' }}>
-            Sin internet: se cuenta lo guardado en este celular. Si vendiste en otro equipo, puede faltar.
-          </p>
-        )}
         {loading ? (
           <><Skeleton height={90} style={{ marginBottom: 8 }} /><Skeleton height={140} /></>
+        ) : sinInternet ? (
+          /* Sin internet no se sabe lo que ya subió: cerraba con "Sobran $X" y ese número quedaba guardado a su nombre. */
+          <Card>
+            <p role="alert" style={{ fontSize: 18, fontWeight: 700, margin: '0 0 8px' }}>Para cerrar la caja hace falta internet</p>
+            <p style={{ fontSize: 16, color: 'var(--text-2)', lineHeight: 1.5, margin: '0 0 14px' }}>
+              Sin internet no se puede saber cuánto se vendió en el turno, y la cuenta daría mal. No se perdió nada:
+              podés salir ahora y cerrar la caja la próxima vez que entres. El turno sigue abierto.
+            </p>
+            <Button fullWidth size="lg" onClick={() => { setLoading(true); void cargar(); }}>Probar de nuevo</Button>
+            <Button fullWidth size="lg" variant="secondary" onClick={() => cerrarTurno()} style={{ marginTop: 8 }}>Salir sin cerrar la caja</Button>
+            <Button fullWidth variant="ghost" onClick={() => history.goBack()} style={{ marginTop: 8 }}>Volver</Button>
+          </Card>
         ) : (
           <>
             {/* Resumen del turno */}

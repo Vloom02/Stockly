@@ -19,10 +19,11 @@ import {
 } from '../context/StoreContext';
 import { COLORES_MARCA, aplicarColorMarca, guardarColorMarca, obtenerColorMarcaGuardado } from '../lib/tema';
 import { aplicarEscalaFont, guardarEscalaFont, obtenerEscalaFont } from '../lib/tipografia';
-import { notificacionesActivas, setNotificacionesActivas, horaNotificacion, setHoraNotificacion, sincronizarNotificaciones } from '../lib/notificaciones';
+import { notificacionesActivas, setNotificacionesActivas, horaNotificacion, setHoraNotificacion, sincronizarNotificaciones, permisoDeAvisos } from '../lib/notificaciones';
+import { registrarPush, olvidarPush } from '../lib/push';
 import { stockACSV, movimientosACSV } from '../lib/exportar';
 import { useAuth, useCerrarSesion } from '../context/AuthContext';
-import { flushOutbox } from '../ventas/lib/outbox';
+import { useVentas } from '../ventas/context/VentasContext';
 import { buscarAhora, aplicarPendiente, Resultado } from '../lib/actualizacion';
 import { useEmpleado } from '../ventas/context/EmpleadoContext';
 import Card from '../components/ui/Card';
@@ -40,6 +41,7 @@ const ConfigPage: React.FC<Props> = ({ onThemeToggle, isDark }) => {
   const cerrarSesion = useCerrarSesion();
   const confirmar = useConfirm();
   const { cajero, cerrarTurno } = useEmpleado();
+  const { sincronizar: sincronizarVentas } = useVentas();
   const history = useHistory();
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -89,9 +91,10 @@ const ConfigPage: React.FC<Props> = ({ onThemeToggle, isDark }) => {
     setSetting('umbral-aviso', dias(uAviso, '60'));
     setSetting('umbral-urgente', dias(uUrgente, '30'));
     setSetting('umbral-critico', dias(uCritico, '7'));
-    setSetting('desc-critico', descCritico || '40');
-    setSetting('desc-urgente', descUrgente || '20');
-    setSetting('desc-aviso', descAviso || '10');
+    const desc = (v: string, def: string) => String(Math.min(90, Number(dias(v, def)))); // más de 90 % es un error de tipeo
+    setSetting('desc-critico', desc(descCritico, '40'));
+    setSetting('desc-urgente', desc(descUrgente, '20'));
+    setSetting('desc-aviso', desc(descAviso, '10'));
     setSetting('categorias', categorias);
     window.dispatchEvent(new Event(EVENTO_UMBRALES)); // que Inicio y Mercadería recalculen ya, sin reabrir la app
     if (!silencioso) setToast({ show: true, msg: 'Configuración guardada' });
@@ -113,10 +116,18 @@ const ConfigPage: React.FC<Props> = ({ onThemeToggle, isDark }) => {
     guardarEscalaFont(r);   // persiste
   };
 
-  const cambiarNotif = (on: boolean) => {
+  const cambiarNotif = async (on: boolean) => {
+    // Decía "activados" aunque el celular los tuviera bloqueados, y no llegaba ninguno.
+    if (on && !(await permisoDeAvisos())) {
+      setToast({ show: true, msg: 'El celular no deja mostrar avisos. Permitilos en Ajustes de Android → Aplicaciones → Stockly → Notificaciones.' });
+      return;
+    }
     setNotifOn(on);
     setNotificacionesActivas(on);
-    sincronizarNotificaciones(lotesEnriquecidos()); // pide permiso / programa o cancela
+    // Los que manda el servidor también: apagados acá, seguían llegando.
+    if (!on) await olvidarPush();
+    else if (comercio?.id) registrarPush(comercio.id);
+    sincronizarNotificaciones(lotesEnriquecidos()); // programa o cancela
     setToast({ show: true, msg: on ? 'Avisos de vencimiento activados' : 'Avisos desactivados' });
   };
 
@@ -130,7 +141,8 @@ const ConfigPage: React.FC<Props> = ({ onThemeToggle, isDark }) => {
     if (!(await confirmar('¿Cerrar sesión en este equipo?', { okText: 'Cerrar sesión' }))) return;
     // Lo que se pueda mandar se manda antes de borrar, pero sin trabar el cierre: con Wi-Fi sin salida
     // Promise.all fallaba y la sesión no se cerraba nunca.
-    await Promise.race([Promise.allSettled([sincronizarAhora(), flushOutbox()]), new Promise(r => setTimeout(r, 8000))]);
+    // Primero Mercadería: la venta de un producto recién cargado que llegaba antes que el producto iba a cuarentena.
+    await Promise.race([Promise.allSettled([sincronizarAhora().finally(sincronizarVentas)]), new Promise(r => setTimeout(r, 8000))]);
     await cerrarSesion();
   };
 
@@ -145,7 +157,7 @@ const ConfigPage: React.FC<Props> = ({ onThemeToggle, isDark }) => {
   const exportarStockCSV = () =>
     guardarTexto(`stockly_stock_${fechaHoy()}.csv`, stockACSV(lotesEnriquecidos()), 'text/csv');
   const exportarMovimientosCSV = () =>
-    guardarTexto(`stockly_movimientos_${fechaHoy()}.csv`, movimientosACSV(state.movimientos, state.productos), 'text/csv');
+    guardarTexto(`stockly_movimientos_${fechaHoy()}.csv`, movimientosACSV(state.movimientos, [...state.productos, ...state.inactivos]), 'text/csv');
 
   const importar = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -242,7 +254,7 @@ const ConfigPage: React.FC<Props> = ({ onThemeToggle, isDark }) => {
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 8, marginTop: 8 }}>
               <Stat label="Productos" value={state.productos.length} />
               <Stat label="Compras" value={state.lotes.length} />
-              <Stat label="Locales" value={state.sucursales.length} />
+              <Stat label="Locales" value={state.sucursales.filter(s => s.activa !== false).length} />
               <Stat label="Registros" value={state.movimientos.length} />
             </div>
           </Card>
@@ -271,7 +283,7 @@ const ConfigPage: React.FC<Props> = ({ onThemeToggle, isDark }) => {
                     <button
                       key={c.id}
                       type="button"
-                      onClick={() => cambiarColor(c.id)}
+                      onClick={() => cambiarColor(c.id)} aria-pressed={seleccionado}
                       style={{
                         display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6,
                         background: 'none', border: 'none', cursor: 'pointer', padding: 4,
@@ -347,7 +359,8 @@ const ConfigPage: React.FC<Props> = ({ onThemeToggle, isDark }) => {
                 </div>
               )}
             </div>
-            <button type="button" onClick={sincronizarAhora} disabled={sincronizando} style={{ ...rowBtn, marginTop: 12, opacity: sincronizando ? 0.5 : 1 }}>
+            <button type="button" disabled={sincronizando}
+              onClick={() => navigator.onLine ? sincronizarAhora() : setToast({ show: true, msg: 'Sin internet. Lo que cargaste está guardado y se manda solo cuando vuelva.' })} style={{ ...rowBtn, marginTop: 12, opacity: sincronizando ? 0.5 : 1 }}>
               <span>{sincronizando ? 'Sincronizando...' : 'Sincronizar ahora'}</span>
               <span style={{ color: 'var(--marca-texto)', fontSize: 16 }}>↻</span>
             </button>
@@ -502,7 +515,7 @@ const ConfigPage: React.FC<Props> = ({ onThemeToggle, isDark }) => {
 
           {/* Turno con PIN: al terminarlo, la tablet vuelve a "¿Quién va a atender?" */}
           {cajero && (
-            <Button variant="secondary" size="md" fullWidth onClick={cerrarTurno} style={{ marginBottom: 8 }}
+            <Button variant="secondary" size="md" fullWidth onClick={() => cerrarTurno()} style={{ marginBottom: 8 }}
               icon={<ArrowRightOnRectangleIcon width={18} height={18} />}>
               Terminar mi turno ({cajero.nombre})
             </Button>

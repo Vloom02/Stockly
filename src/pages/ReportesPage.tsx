@@ -1,12 +1,12 @@
 import React, { useMemo, useState } from 'react';
-import { IonContent, IonPage } from '@ionic/react';
+import { IonContent, IonPage, IonToast } from '@ionic/react';
 import { useHistory } from 'react-router-dom';
 import {
   ChartPieIcon, CalendarDaysIcon, ArrowTrendingDownIcon, BanknotesIcon,
   ShoppingCartIcon, ShareIcon,
 } from '@heroicons/react/24/outline';
 import {
-  useStore, formatearMoneda, formatearFecha, getSetting,
+  useStore, formatearMoneda, formatearFecha,
 } from '../context/StoreContext';
 import { listaReposicion, reposicionATexto, MotivoReposicion } from '../lib/reportes';
 import { compartirTexto } from '../lib/compartir';
@@ -21,9 +21,9 @@ const ReportesPage: React.FC = () => {
   const { state, perdidasPorMes, distribucionPorCategoria, vencimientosDelMes, resumen, productosConLotes } = useStore();
   const history = useHistory();
   const [diaSeleccionado, setDiaSeleccionado] = useState<string | null>(null);
+  const [aviso, setAviso] = useState('');
 
-  const umbralBajo = useMemo(() => parseInt(getSetting('umbral-stock-bajo', '3'), 10) || 3, []);
-  const reposicion = useMemo(() => listaReposicion(productosConLotes(), umbralBajo), [productosConLotes, umbralBajo]);
+  const reposicion = useMemo(() => listaReposicion(productosConLotes(), 3), [productosConLotes]); // 3 = "queda poco" si la ficha no tiene mínimo
 
   const perdidas = useMemo(() => perdidasPorMes(6), [perdidasPorMes]);
   const distribucion = useMemo(() => distribucionPorCategoria(), [distribucionPorCategoria]);
@@ -151,16 +151,20 @@ const ReportesPage: React.FC = () => {
                       <span style={{ fontSize: 16, color: 'var(--text-2)' }}>{reposicion.length} producto{reposicion.length !== 1 ? 's' : ''}</span>
                       <button
                         type="button"
-                        onClick={() => compartirTexto(reposicionATexto(reposicion), 'Lista de reposición')}
+                        onClick={async () => {
+                          const r = await compartirTexto(reposicionATexto(reposicion), 'Lista de reposición');
+                          if (r === 'copiado') setAviso('Lista copiada: pegala donde quieras');
+                          if (r === 'error') setAviso('No se pudo compartir la lista');
+                        }}
                         className="pressable"
-                        style={{ display: 'flex', alignItems: 'center', gap: 6, background: 'var(--brand-50)', color: 'var(--brand-700)', border: '1px solid var(--brand-200)', borderRadius: 'var(--radius)', padding: '6px 14px', minHeight: 44, fontSize: 16, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit' }}>
+                        style={{ display: 'flex', alignItems: 'center', gap: 6, background: 'var(--marca-suave)', color: 'var(--marca-texto)', border: '1px solid var(--brand-200)', borderRadius: 'var(--radius)', padding: '6px 14px', minHeight: 44, fontSize: 16, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit' }}>
                         <ShareIcon width={15} height={15} /> Compartir
                       </button>
                     </div>
                     {reposicion.slice(0, 30).map((it, i) => (
                       <div key={it.producto.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '9px 0', borderBottom: i < Math.min(reposicion.length, 30) - 1 ? '1px solid var(--border)' : 'none' }}>
                         <span style={{ fontSize: 16, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', paddingRight: 8 }}>{it.producto.nombre}</span>
-                        <MotivoBadge motivo={it.motivo} cantidad={it.cantidadTotal} />
+                        <MotivoBadge motivo={it.motivo} cantidad={it.cantidadTotal} vencido={it.nivelPeor === 'vencido'} />
                       </div>
                     ))}
                     {reposicion.length > 30 && (
@@ -203,6 +207,7 @@ const ReportesPage: React.FC = () => {
             </>
           )}
         </div>
+        <IonToast isOpen={!!aviso} message={aviso} duration={4500} onDidDismiss={() => setAviso('')} />
       </IonContent>
     </IonPage>
   );
@@ -223,10 +228,11 @@ const LegendDot: React.FC<{ color: string; label: string }> = ({ color, label })
   </span>
 );
 
-const MotivoBadge: React.FC<{ motivo: MotivoReposicion; cantidad: number }> = ({ motivo, cantidad }) => {
+const MotivoBadge: React.FC<{ motivo: MotivoReposicion; cantidad: number; vencido: boolean }> = ({ motivo, cantidad, vencido }) => {
   const cfg: Record<MotivoReposicion, { txt: string; fg: string; bg: string }> = {
     sin_stock: { txt: 'Sin stock', fg: 'var(--level-vencido-fg)', bg: 'var(--level-vencido-bg)' },
-    por_vencer: { txt: `Por vencer · ${cantidad}`, fg: 'var(--level-urgente-fg)', bg: 'var(--level-urgente-bg)' },
+    por_vencer: vencido ? { txt: `Vencido · ${cantidad}`, fg: 'var(--level-vencido-fg)', bg: 'var(--level-vencido-bg)' }
+      : { txt: `Por vencer · ${cantidad}`, fg: 'var(--level-urgente-fg)', bg: 'var(--level-urgente-bg)' },
     stock_bajo: { txt: `Queda ${cantidad}`, fg: 'var(--level-aviso-fg)', bg: 'var(--level-aviso-bg)' },
   };
   const c = cfg[motivo];

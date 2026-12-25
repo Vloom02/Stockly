@@ -12,7 +12,8 @@ import EmptyState from '../components/ui/EmptyState';
 import { Input } from '../components/ui/Input';
 import { Header } from './ProductoPage';
 
-import { parseMonto } from '../lib/numeros';
+import { parseMonto, MAX_PLATA } from '../lib/numeros';
+import { paraBuscar } from '../lib/texto';
 import { useLectorFisico } from '../lib/useLectorFisico';
 const AUMENTOS = [5, 10, 15, 20];
 
@@ -28,10 +29,10 @@ const PreciosPage: React.FC = () => {
   const [toast, setToast] = useState({ show: false, msg: '' });
 
   const productos = useMemo(() => {
-    const t = q.trim().toLowerCase();
+    const t = paraBuscar(q);
     return state.productos
       .filter(p => p.activo)
-      .filter(p => !t || p.nombre.toLowerCase().includes(t) || (p.codigoBarras ?? '').includes(q.trim()))
+      .filter(p => !t || paraBuscar(p.nombre).includes(t) || (p.codigoBarras ?? '').includes(q.trim()))
       .sort((a, b) => a.nombre.localeCompare(b.nombre));
   }, [state.productos, q]);
 
@@ -43,7 +44,8 @@ const PreciosPage: React.FC = () => {
   const guardar = async (id: string) => {
     const p = state.productos.find(x => x.id === id);
     const precio = Math.round((parseMonto(nuevo) || 0) * 100) / 100;
-    if (!p || precio <= 0) { setToast({ show: true, msg: 'Ingresá un precio válido' }); return; }
+    if (!p || precio <= 0) { setToast({ show: true, msg: 'Escribí el precio nuevo, por ejemplo 1500' }); return; }
+    if (precio > MAX_PLATA) { setToast({ show: true, msg: 'Ese precio es demasiado grande. ¿Se leyó un código de barras?' }); return; }
     setGuardando(true);
     await updateProducto({ ...p, precio });
     setGuardando(false);
@@ -85,7 +87,7 @@ const PreciosPage: React.FC = () => {
                       type="button"
                       onClick={() => (enEdicion ? setAbierto(null) : abrir(p.id!, p.precio))}
                       style={{ width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, padding: '12px 14px', minHeight: 48, background: 'none', border: 'none', cursor: 'pointer', fontFamily: 'inherit', color: 'var(--text)', textAlign: 'left' }}>
-                      <span style={{ fontSize: 16, fontWeight: 600, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{p.nombre}</span>
+                      <span style={{ fontSize: 16, fontWeight: 600, flex: 1, minWidth: 0, overflowWrap: 'anywhere' }}>{p.nombre}</span>
                       <span style={{ fontFamily: 'var(--font-display)', fontWeight: 700, fontSize: 16 }}>{formatearMoneda(p.precio)}</span>
                     </button>
 
@@ -96,7 +98,7 @@ const PreciosPage: React.FC = () => {
                           {AUMENTOS.map(a => (
                             <button key={a} type="button"
                               onClick={() => setNuevo(String(Math.round(p.precio * (1 + a / 100) * 100) / 100))}
-                              style={{ flex: 1, padding: '7px 0', borderRadius: 'var(--radius-full)', border: '1px solid var(--brand-200)', background: 'var(--brand-50)', color: 'var(--brand-700)', fontSize: 16, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit' }}>
+                              style={{ flex: 1, minHeight: 48, borderRadius: 'var(--radius-full)', border: '1px solid var(--brand-200)', background: 'var(--marca-suave)', color: 'var(--marca-texto)', fontSize: 16, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit' }}>
                               +{a}%
                             </button>
                           ))}
@@ -116,7 +118,7 @@ const PreciosPage: React.FC = () => {
                         </div>
                         {cambio !== null && cambio !== 0 && (
                           <p style={{ margin: '8px 0 0', fontSize: 16, color: cambio > 0 ? 'var(--marca-texto)' : 'var(--level-vencido-fg)', fontWeight: 600 }}>
-                            {cambio > 0 ? '▲' : '▼'} {Math.abs(cambio)}% vs precio actual
+                            {cambio > 0 ? '▲' : '▼'} {Math.abs(cambio)}% {cambio > 0 ? 'más' : 'menos'} que ahora
                           </p>
                         )}
                       </div>

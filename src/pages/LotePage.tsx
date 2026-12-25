@@ -1,7 +1,9 @@
 import React, { useRef, useState } from 'react';
 import { sumarFecha, fechaLocalISO } from '../lib/vencimientos';
 import { useConfirm } from '../lib/useConfirm';
-import { parseMonto } from '../lib/numeros';
+import { parseMonto, leerUnidades, MAX_UNIDADES, MAX_PLATA } from '../lib/numeros';
+import { paraBuscar } from '../lib/texto';
+import { useAtras } from '../lib/useAtras';
 import { precioConMismaGanancia } from '../lib/liquidacion';
 import { IonContent, IonPage, IonToast } from '@ionic/react';
 import { useHistory, useParams, useLocation } from 'react-router-dom';
@@ -31,21 +33,24 @@ interface RouteParams { id?: string; }
 // anterior → lotes duplicados. El key por :id (+productoId del query) remonta.
 const LotePage: React.FC = () => {
   const { id } = useParams<RouteParams>();
-  const location = useLocation();
-  return <LoteForm key={`${id ?? 'nuevo'}${location.search}`} />;
+  const { pathname, search } = useLocation();
+  // Solo cuenta la dirección de ESTA pantalla: al pasar a otra pestaña cambia la de la app, el formulario se armaba
+  // de nuevo y lo que se venía cargando se perdía.
+  const propia = useRef(search);
+  if (pathname === `/lote/${id}`) propia.current = search;
+  return <LoteForm key={`${id ?? 'nuevo'}${propia.current}`} busqueda={propia.current} />;
 };
 
-const LoteForm: React.FC = () => {
+const LoteForm: React.FC<{ busqueda: string }> = ({ busqueda: parametros }) => {
   const { state, addLote, updateLote, retirarLote, updateProducto } = useStore();
   const history = useHistory();
   const { esDueno, comercio } = useAuth();
   const confirmar = useConfirm();
-  const location = useLocation();
   const { id } = useParams<RouteParams>();
   const esNuevo = id === 'nuevo' || !id;
   const loteId = !esNuevo ? id : undefined;
 
-  const productoIdInicial = new URLSearchParams(location.search).get('productoId');
+  const productoIdInicial = new URLSearchParams(parametros).get('productoId');
   const loteExistente = loteId ? state.lotes.find(l => l.id === loteId) : undefined;
   // Como estaba al abrir: lo que otro equipo corrija mientras tanto no se pisa con los valores viejos del formulario.
   const alAbrir = useRef(loteExistente);
@@ -92,14 +97,19 @@ const LoteForm: React.FC = () => {
   const liq = producto && fechaVencimiento ? sugerirLiquidacion(nivel, producto.precio, descuentoConfig()) : null;
 
   const handleGuardar = async () => {
+    // Se terminó o se borró desde la caja u otro equipo con esta pantalla abierta: guardar la cargaba de nuevo (stock fantasma).
+    if (loteId && !loteExistente) { setToast({ show: true, msg: 'Esta compra ya no está: se vendió o se sacó toda. Volvé y, si entró más, cargala como nueva.' }); return; }
     if (!productoId) { setToast({ show: true, msg: 'Elegí un producto' }); return; }
-    const cant = parseInt(cantidad, 10);
+    const cant = leerUnidades(cantidad);
     // Un lote que ya existe puede estar en 0 o en negativo y solo querer cambiarle la fecha.
     const cantOk = Number.isFinite(cant) && (cant > 0 || (!!loteExistente && (cant === 0 || cant === cantidadAlAbrir)));
     if (!cantOk) { setToast({ show: true, msg: 'Poné cuántas unidades hay (un número mayor que 0)' }); return; }
+    if (cant > MAX_UNIDADES) { setToast({ show: true, msg: 'Esa cantidad es demasiado grande. ¿Se leyó un código de barras?' }); return; }
     if (!/^\d{4}-\d{2}-\d{2}$/.test(fechaVencimiento)) { setToast({ show: true, msg: 'Elegí la fecha de vencimiento' }); return; }
 
     if (procesando) return;
+    const costo = parseMonto(costoTxt);
+    if (costoTxt.trim() && !(costo > 0 && costo <= MAX_PLATA)) { setPaso(2); setToast({ show: true, msg: 'Revisá cuánto te costó: escribí solo el número, por ejemplo 850 (o dejalo vacío)' }); return; }
     if (fechaVencimiento < fechaLocalISO() && !loteExistente
       && !(await confirmar(`Esa fecha (${formatearFecha(fechaVencimiento)}) ya pasó: la mercadería entra vencida. ¿Cargarla igual?`, { okText: 'Cargar igual', peligro: true }))) return;
     const datos = {
@@ -115,7 +125,6 @@ const LoteForm: React.FC = () => {
       if (loteExistente) { await updateLote({ ...loteExistente, ...datos }, alAbrir.current ?? loteExistente); history.goBack(); }
       else {
         await addLote(datos);
-        const costo = parseMonto(costoTxt);
         let precioNuevo: number | null = null;
         if (esDueno && producto && costo > 0 && costo !== producto.costo) {
           precioNuevo = usarPrecio ? precioConMismaGanancia(producto.costo, producto.precio, costo) : null;
@@ -152,7 +161,7 @@ const LoteForm: React.FC = () => {
 
   const handleRetirar = async () => {
     if (!loteExistente?.id || procesando) return;
-    const cant = parseInt(cantRetirar, 10);
+    const cant = leerUnidades(cantRetirar);
     if (!Number.isFinite(cant) || cant <= 0 || cant > loteExistente.cantidad) {
       setToast({ show: true, msg: `Poné cuántas sacás: un número de 1 a ${loteExistente.cantidad}` }); return;
     }
@@ -165,19 +174,23 @@ const LoteForm: React.FC = () => {
     }
   };
 
+  // "Atrás" de Android en el asistente vuelve un paso, como la flecha de arriba (antes salía y se perdía lo cargado).
+  const pagina = useRef<HTMLDivElement>(null);
+  useAtras(esNuevo && paso > 1 && !listo, pagina, () => setPaso(p => (p - 1) as 1 | 2));
+
   const elegirPorCodigo = (codigo: string) => {
     const p = state.productos.find(x => x.codigoBarras === codigo);
     if (p) { setProductoId(p.id ?? ''); setPaso(2); } else { setBusqueda(codigo); setToast({ show: true, msg: 'No hay un producto con ese código' }); }
   };
 
   if (esNuevo) {
-    const q = busqueda.trim().toLowerCase();
+    const q = paraBuscar(busqueda);
     const lista = state.productos
-      .filter(p => !q || p.nombre.toLowerCase().includes(q) || (p.codigoBarras ?? '').includes(q))
+      .filter(p => !q || paraBuscar(p.nombre).includes(q) || (p.codigoBarras ?? '').includes(q))
       .sort((a, b) => a.nombre.localeCompare(b.nombre));
     const encontrados = lista.length;
     lista.splice(40);
-    const cant = parseInt(cantidad, 10) || 0;
+    const cant = leerUnidades(cantidad) || 0;
     const sumar = (n: number) => setCantidad(String(Math.max(1, cant + n)));
     const atras = () => (paso > 1 ? setPaso((paso - 1) as 1 | 2) : history.goBack());
     // Guardado: se dice qué se cargó y se sigue (antes volvía atrás sin avisar y había que empezar de cero).
@@ -202,7 +215,7 @@ const LoteForm: React.FC = () => {
     return (
       <IonPage>
         <IonContent ref={lectorRef} style={{ '--background': 'var(--bg)' } as React.CSSProperties}>
-          <div style={{ padding: '20px 16px calc(110px + var(--sab,env(safe-area-inset-bottom))) 16px', maxWidth: 640, margin: '0 auto' }}>
+          <div ref={pagina} style={{ padding: '20px 16px calc(110px + var(--sab,env(safe-area-inset-bottom))) 16px', maxWidth: 640, margin: '0 auto' }}>
             <Header title="Cargar mercadería" onBack={atras} />
 
             {/* Progreso: 3 tramos y texto */}
@@ -299,7 +312,8 @@ const LoteForm: React.FC = () => {
                       </div>
                     );
                   })()}
-                  <Button variant="primary" size="lg" fullWidth disabled={cant <= 0} onClick={() => setPaso(3)}>Siguiente</Button>
+                  <Button variant="primary" size="lg" fullWidth disabled={cant <= 0}
+                    onClick={() => cant > MAX_UNIDADES ? setToast({ show: true, msg: 'Esa cantidad es demasiado grande. ¿Se leyó un código de barras?' }) : setPaso(3)}>Siguiente</Button>
                 </>
               )}
 
@@ -374,7 +388,7 @@ const LoteForm: React.FC = () => {
                 {vencidaPrimero ? 'Sacala de la góndola y tocá "Vencido" para anotarla.' : 'Vendela por la caja, o anotá si se venció o se rompió. Queda en el historial.'}
               </p>
               {!showRetirar ? (
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8 }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 8 }}>
                   {/* Vender va por la caja: así entra al arqueo, a la ganancia y al pedido sugerido. */}
                   <RetiroBtn icon={<BanknotesIcon width={20} height={20} />} label="Vender" color="var(--marca-texto)"
                     onClick={() => history.push(`/ventas?producto=${loteExistente.productoId}`)} />
@@ -439,8 +453,8 @@ const LoteForm: React.FC = () => {
                   marginTop: 12, paddingTop: 12, borderTop: '1px dashed var(--border)',
                   display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap',
                 }}>
-                  <IcoTagIcon width={22} height={22} />
-                  <div style={{ fontSize: 16, lineHeight: 1.4 }}>
+                  <IcoTagIcon width={22} height={22} style={{ flexShrink: 0 }} />
+                  <div style={{ fontSize: 16, lineHeight: 1.4, flex: '1 1 200px' }}>
                     <strong>Para que no se venza:</strong> vendé a{' '}
                     <strong style={{ color: 'var(--marca-texto)' }}>{formatearMoneda(liq.precioFinal)}</strong>{' '}
                     <span style={{ color: 'var(--text-2)' }}>
@@ -504,7 +518,7 @@ const LoteForm: React.FC = () => {
                 default por producto y un umbral global; mostrarlo siempre confundía). */}
             {!mostrarAvanzado ? (
               <button type="button" onClick={() => setMostrarAvanzado(true)}
-                style={{ background: 'none', border: 'none', color: 'var(--marca-texto)', fontWeight: 600, cursor: 'pointer', padding: '2px 0 6px', fontFamily: 'inherit', fontSize: 16 }}>
+                style={{ background: 'none', border: 'none', color: 'var(--marca-texto)', fontWeight: 700, cursor: 'pointer', padding: 0, minHeight: 48, textAlign: 'left', fontFamily: 'inherit', fontSize: 16 }}>
                 + Avisar con otros días para esta compra
               </button>
             ) : (
@@ -544,7 +558,7 @@ const RetiroBtn: React.FC<{ icon: React.ReactNode; label: string; color: string;
     <button type="button" onClick={onClick}
       style={{
         background: 'var(--surface-2)', border: `1px solid var(--border)`,
-        borderRadius: 'var(--radius)', padding: 14, minHeight: 72, color,
+        borderRadius: 'var(--radius)', padding: '14px 4px', minHeight: 72, color,
         cursor: 'pointer', display: 'flex', flexDirection: 'column',
         alignItems: 'center', gap: 6, fontFamily: 'inherit',
         fontWeight: 700, fontSize: 16, transition: 'all 150ms',

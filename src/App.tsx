@@ -37,6 +37,7 @@ import Logo from './components/ui/Logo';
 import PlanBloqueado from './components/PlanBloqueado';
 import { evaluarPlan, EstadoPlan } from './lib/plan';
 import { registrarPush } from './lib/push';
+import { notificacionesActivas } from './lib/notificaciones';
 import { transicionPagina, toastEntra, toastSale, alertEntra, alertSale } from './lib/animaciones';
 
 import { AuthProvider, useAuth, useCerrarSesion } from './context/AuthContext';
@@ -125,7 +126,7 @@ const AppAutenticada: React.FC<{ isDark: boolean; onThemeToggle: () => void; est
 
   // Registrar push (FCM) una vez que hay comercio. No-op en web.
   useEffect(() => {
-    if (comercio?.id) registrarPush(comercio.id);
+    if (comercio?.id && notificacionesActivas()) registrarPush(comercio.id);
   }, [comercio?.id]);
 
   const completar = () => { setSetting('onboarding-visto', 'si'); setShowOnboarding(false); };
@@ -137,8 +138,10 @@ const AppAutenticada: React.FC<{ isDark: boolean; onThemeToggle: () => void; est
         <div className="anim-bajar" style={{
           position: 'fixed', top: 'env(safe-area-inset-top)', left: 0, right: 0,
           zIndex: 500, background: 'var(--level-urgente-bg)', color: 'var(--level-urgente-fg)',
-          padding: '8px 16px', fontSize: 16, fontWeight: 600, textAlign: 'center',
+          height: 40, lineHeight: '40px', fontSize: 16, fontWeight: 600, textAlign: 'center',
         }}>
+          {/* Las pantallas empiezan debajo: encima, tapaba el botón de volver. */}
+          <style>{'ion-router-outlet#main { top: 40px; }'}</style>
           {estadoPlan.diasRestantes <= 0
             ? 'Tu prueba vence hoy'
             : `Te ${estadoPlan.diasRestantes === 1 ? 'queda' : 'quedan'} ${estadoPlan.diasRestantes} ${estadoPlan.diasRestantes === 1 ? 'día' : 'días'} de prueba`}
