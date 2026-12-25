@@ -57,7 +57,10 @@ const SaleCard: React.FC<{ venta: VentaRow; onAnulada: (id: string) => void; avi
       if (!error) {
         onAnulada(venta.id);
         // Efectivo: el servidor anota esa plata como salida de caja (migraciones 18 y 19).
-        const devuelto = Number((data as { devuelto?: number } | null)?.devuelto ?? 0);
+        const { devuelto: d, duplicada } = (data ?? {}) as { devuelto?: number; duplicada?: boolean };
+        const devuelto = Number(d ?? 0);
+        // Ya la había anulado otro equipo: decir "Devolvele" otra vez hacía devolver la plata dos veces.
+        if (duplicada) { avisar(`Esta venta ya estaba anulada.${devuelto > 0 ? ` Devolvé ${formatMoney(devuelto)} solo si todavía no se hizo.` : ''}`); return; }
         avisar(devuelto > 0
           ? `Venta anulada. Devolvele ${formatMoney(devuelto)}: quedó anotado como salida de caja.`
           : 'Venta anulada. El stock volvió a la mercadería.');

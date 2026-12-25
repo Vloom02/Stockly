@@ -59,10 +59,13 @@ export function rangoDeTurno(desde: number, hasta: number, ahora: Date): { inici
   return { inicio, fin };
 }
 
-const TURNO_MAX_MS = 20 * 60 * 60 * 1000;
+const TURNO_MAX_MS = 12 * 60 * 60 * 1000;
 /** Desde cuándo cuenta el turno al entrar. El turno termina cuando se cierra la caja: quien sale sin cerrarla y vuelve a
  *  entrar sigue con el mismo (antes empezaba de cero y lo vendido hasta ahí no entraba en ningún cierre).
- *  Con tope de 20 h, para que quien nunca cierra la caja no arrastre las ventas de toda la semana. */
+ *  Solo si es del mismo día o de hace menos de 12 h (turno noche): si no, la tarde de ayer se juntaba con la mañana de hoy
+ *  en un solo cierre y daba faltante. */
 export function inicioDeTurno(abierto: number | undefined, ahora: number): number {
-  return abierto && abierto <= ahora && ahora - abierto < TURNO_MAX_MS ? abierto : ahora;
+  if (!abierto || abierto > ahora) return ahora;
+  const mismoDia = new Date(abierto).toDateString() === new Date(ahora).toDateString();
+  return mismoDia || ahora - abierto < TURNO_MAX_MS ? abierto : ahora;
 }

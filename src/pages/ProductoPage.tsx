@@ -152,7 +152,7 @@ const ProductoForm: React.FC = () => {
       }
     } catch (e) {
       console.warn('[foto]', e);
-      setToast({ show: true, msg: 'No se pudo subir la foto. Probá de nuevo con internet.' });
+      setToast({ show: true, msg: (e as Error)?.message || 'No se pudo subir la foto. Probá de nuevo con internet.' }); // dice si falta el permiso de la cámara
     }
     setSubiendoFoto(false);
   };

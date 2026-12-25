@@ -42,7 +42,7 @@ export async function elegirYSubirFoto(comercioId: string, productoId: string): 
   const { error } = await supabase.storage.from('productos')
     // Caché de un año (antes 1 hora: cada hora se volvían a bajar todas las fotos).
     .upload(path, base64ABlob(foto.base64String), { contentType: 'image/jpeg', cacheControl: '31536000' });
-  if (error) throw new Error('No se pudo subir la foto: ' + error.message);
+  if (error) { console.warn('[foto]', error.message); throw new Error('No se pudo subir la foto. Probá de nuevo con internet.'); }
 
   const { data } = supabase.storage.from('productos').getPublicUrl(path);
   return data.publicUrl;

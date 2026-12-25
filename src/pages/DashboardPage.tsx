@@ -8,7 +8,7 @@ import {
 } from '@heroicons/react/24/outline';
 import {
   useStore, useSincronizando, formatearMoneda, formatearFecha, textoEstado,
-  colorNivel, ordenNivel, descuentoConfig, UMBRAL_CRITICO, UMBRAL_URGENTE, UMBRAL_AVISO,
+  colorNivel, ordenNivel, descuentoConfig, UMBRAL_CRITICO, UMBRAL_URGENTE,
 } from '../context/StoreContext';
 import { sugerirLiquidacion } from '../lib/liquidacion';
 import { LoteConProducto, NivelAlerta } from '../types';
@@ -203,8 +203,8 @@ const DashboardPage: React.FC = () => {
               <NivelFila nivel="vencido" cantidad={res.lotesVencidos} texto="Ya venció" />
               <NivelFila nivel="critico" cantidad={res.lotesCriticos} texto={`Hasta ${UMBRAL_CRITICO()} días`} />
               <NivelFila nivel="urgente" cantidad={res.lotesUrgentes} texto={`Hasta ${UMBRAL_URGENTE()} días`} />
-              <NivelFila nivel="aviso" cantidad={res.lotesAviso} texto={`Hasta ${UMBRAL_AVISO()} días`} />
-              <NivelFila nivel="ok" cantidad={res.lotesOk} texto="Falta más" />
+              <NivelFila nivel="aviso" cantidad={res.lotesAviso} texto={`Más de ${UMBRAL_URGENTE()} días`} />
+              <NivelFila nivel="ok" cantidad={res.lotesOk} texto="Falta bastante" />
             </div>
           </div>
 

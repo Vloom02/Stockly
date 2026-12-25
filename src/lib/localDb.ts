@@ -216,11 +216,12 @@ export async function contarSinSubir(): Promise<number> {
 // la cola cuando esa cuenta entra de nuevo. Antes se borraba sin avisar.
 const claveApartada = (comercioId: string) => `stockly:cola-apartada:${comercioId}`;
 
-export async function apartarColas(comercioId: string): Promise<void> {
+/** Dice si quedó a salvo: si no (sin espacio), la cola no se borra. */
+export async function apartarColas(comercioId: string): Promise<boolean> {
   const mercaderia = await getAll<ItemOutbox>('outbox');
   await abrirVentasDB();
   const ventas = await ventasGetAll<OutboxItem>('outbox');
-  if (mercaderia.length + ventas.length > 0) almacenSet(claveApartada(comercioId), JSON.stringify({ mercaderia, ventas }));
+  return mercaderia.length + ventas.length === 0 || almacenSet(claveApartada(comercioId), JSON.stringify({ mercaderia, ventas }));
 }
 
 export async function reponerColas(comercioId: string): Promise<void> {
@@ -233,7 +234,7 @@ export async function reponerColas(comercioId: string): Promise<void> {
   almacenRemove(claveApartada(comercioId));
 }
 
-export async function limpiarTodoLocal(): Promise<void> {
+export async function limpiarTodoLocal(dejarColas = false): Promise<void> {
   await abrirDB();
   await abrirVentasDB();
   await Promise.all([
@@ -241,10 +242,10 @@ export async function limpiarTodoLocal(): Promise<void> {
     clearTabla('lotes'),
     clearTabla('sucursales'),
     clearTabla('movimientos'),
-    clearTabla('outbox'),
+    ...(dejarColas ? [] : [clearTabla('outbox'), ventasClear('outbox')]),
     clearTabla('meta'),
     // Vender: catálogo, ventas sin subir, turno abierto y claves sin internet (PIN, cajeros).
-    ...['productos', 'lotes', 'ventas', 'deudas', 'settings', 'outbox'].map(s => ventasClear(s)),
+    ...['productos', 'lotes', 'ventas', 'deudas', 'settings'].map(s => ventasClear(s)),
   ]);
 }
 

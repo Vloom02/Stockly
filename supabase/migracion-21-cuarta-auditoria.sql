@@ -15,7 +15,8 @@ declare
 begin
   -- La app nunca pide el resultado de estas funciones con otro formato. Quien lo hace busca que el servidor falle DESPUÉS
   -- de comprobar la clave: el error decía si era la correcta y, al deshacerse todo, el intento no quedaba anotado.
-  if position('"pgrst_scalar"' in current_query()) > 0 then raise exception 'consulta no permitida'; end if;
+  -- Pedir, filtrar u ordenar por el resultado aparece como "algo"."columna"; el pedido normal solo nombra "public"."función".
+  if position('"."' in replace(current_query(), '"public"."', '')) > 0 then raise exception 'consulta no permitida'; end if;
   delete from auth_intentos where comercio_id = p_comercio and actualizado_en < now() - interval '1 day'
     and (clave like 'cupo:%' or (clave like 'legajo:%' and coalesce(bloqueado_hasta, now()) <= now()));
   insert into auth_intentos (comercio_id, clave, fallos, actualizado_en)
@@ -90,7 +91,8 @@ declare
   v_faltantes jsonb := '[]'::jsonb;
   v_dueno_id  uuid;
   v_hoy       date := (now() at time zone 'America/Argentina/Buenos_Aires')::date;
-  v_dia       date := (v_fecha at time zone 'America/Argentina/Buenos_Aires')::date;
+  -- Tope de 30 días: con el reloj del equipo atrasado años, ningún lote figuraba vencido y salían primero los vencidos.
+  v_dia       date := greatest((v_fecha at time zone 'America/Argentina/Buenos_Aires')::date, (now() at time zone 'America/Argentina/Buenos_Aires')::date - 30);
 begin
   if v_id is null or v_comercio is null or v_sucursal is null then
     raise exception 'datos de venta incompletos';
@@ -258,7 +260,7 @@ begin
     -- Con lo que se devolvió: si la primera respuesta se perdió en el camino, el reintento no avisaba que había que dar la plata.
     return jsonb_build_object('ok', true, 'duplicada', true, 'venta_id', v_id, 'devuelto', coalesce((
       select sum(monto) from ventas_caja_mov where comercio_id = v_comercio and tipo = 'egreso'
-        and motivo = 'Devolución de venta anulada ' || left(v_id::text, 8) and fecha >= v_venta.fecha), 0));
+        and motivo = 'Devolución de venta anulada ' || left(v_id::text, 8) and fecha >= least(v_venta.fecha, v_fecha)), 0));
   end if;
 
   for v_item in

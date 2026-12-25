@@ -33,11 +33,14 @@ describe('caja', () => {
   });
 
   it('salir sin cerrar la caja y volver a entrar sigue el mismo turno; al otro día empieza uno nuevo', () => {
-    const h = 3600_000, ahora = 1_800_000_000_000;
+    const h = 3600_000, ahora = new Date(2026, 11, 25, 9).getTime();
     expect(inicioDeTurno(undefined, ahora)).toBe(ahora);
     expect(inicioDeTurno(ahora - 3 * h, ahora)).toBe(ahora - 3 * h);
     expect(inicioDeTurno(ahora - 24 * h, ahora)).toBe(ahora);
     expect(inicioDeTurno(ahora + h, ahora)).toBe(ahora); // reloj atrasado
+    expect(inicioDeTurno(ahora - 19 * h, ahora)).toBe(ahora); // ayer a la tarde: es otro turno
+    expect(inicioDeTurno(ahora - 11 * h, ahora)).toBe(ahora - 11 * h); // turno noche
+    expect(inicioDeTurno(ahora - 2 * h, ahora + 13 * h)).toBe(ahora - 2 * h); // todo el día de corrido
   });
 
   it('sin apertura registrada usa el fondo declarado a mano', () => {

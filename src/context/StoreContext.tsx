@@ -329,8 +329,8 @@ export const StoreProvider: React.FC<{ children: ReactNode }> = ({ children }) =
       // la anterior y su cola se subía dentro del comercio nuevo.
       const deQuien = await getMeta('comercio-datos');
       if (deQuien && deQuien !== comercioId) {
-        await apartarColas(deQuien); // lo que esa cuenta no llegó a subir vuelve cuando entre de nuevo
-        await limpiarTodoLocal().catch(() => { /* */ });
+        const aSalvo = await apartarColas(deQuien); // lo que esa cuenta no llegó a subir vuelve cuando entre de nuevo
+        await limpiarTodoLocal(!aSalvo).catch(() => { /* */ });
       }
       if (deQuien !== comercioId) await setMeta('comercio-datos', comercioId);
       await reponerColas(comercioId).catch(e => console.warn('No se pudo reponer lo apartado', e));

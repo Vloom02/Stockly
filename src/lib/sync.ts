@@ -522,10 +522,12 @@ async function bajarCambios(comercioId: string, alAvanzar?: (c: CambiosBajados) 
   await putVarios('sucursales', sucursales);
 
   await cerrar('productos', sPr, await avanzar('productos', sPr.base, (prods.data ?? []).map((r: any) => r.updated_at)));
-  const marcaLo = await avanzar('lotes', sLo.base, (lotes.data ?? []).map((r: any) => r.updated_at));
-  // Con ajustes propios sin confirmar no se da por completa: si el servidor ya los había aplicado y se perdió la respuesta,
-  // el lote quedaba con el ajuste contado dos veces y no volvía a bajar.
-  if (deltaPendiente.size === 0) await cerrar('lotes', sLo, marcaLo);
+  // Con ajustes propios sin confirmar la marca no se mueve: si el servidor ya los había aplicado y se perdió la respuesta,
+  // el lote quedaba con el ajuste contado dos veces y, con la marca más adelante, no volvía a bajar. Los trabados no
+  // cuentan: el servidor los rechazó, y esperarlos haría bajar siempre lo mismo.
+  if (!cola.some(i => i.tabla === 'ajuste_stock' && !i.bloqueado)) {
+    await cerrar('lotes', sLo, await avanzar('lotes', sLo.base, (lotes.data ?? []).map((r: any) => r.updated_at)));
+  }
   await cerrar('sucursales', sSu, await avanzar('sucursales', sSu.base, (sucs.data ?? []).map((r: any) => r.updated_at)));
   // Antes todo se guardaba al final: un equipo nuevo con señal floja quedaba vacío minutos (ni Vender encontraba
   // productos) esperando el historial, y si se cortaba volvía a bajar todo de cero.

@@ -104,7 +104,7 @@ const InventarioPage: React.FC = () => {
           </div>
 
           {/* Arriba y siempre a la vista: abajo, con el teclado abierto, tapaba el campo donde se estaba escribiendo. */}
-          {lotes.length > 0 && (
+          {(lotes.length > 0 || diferencias.length > 0) && (
             <div style={{ position: 'sticky', top: 8, zIndex: 20, padding: '10px 10px 10px 16px', marginBottom: 12, background: 'var(--surface)', borderRadius: 'var(--radius-lg)', boxShadow: 'var(--shadow-md)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
               <span role="status" style={{ fontSize: 17, fontWeight: 700, color: diferencias.length ? 'var(--text)' : 'var(--text-2)' }}>
                 {diferencias.length === 0 ? 'Sin diferencias' : diferencias.length === 1 ? '1 diferencia' : `${diferencias.length} diferencias`}
@@ -141,7 +141,8 @@ const InventarioPage: React.FC = () => {
                       valor={real ?? ''} placeholder={String(sistema)} alLeerCodigo={setQ}
                       alCambiar={t => {
                         setConteo(c => ({ ...c, [l.id!]: t }));
-                        setBase(b => (l.id! in b ? b : { ...b, [l.id!]: l.cantidad }));
+                        // Vacío = todavía no lo contó: se olvida lo de antes, si no lo vendido hasta que lo cuente se restaba dos veces.
+                        setBase(({ [l.id!]: antes, ...resto }) => (t === '' ? resto : { ...resto, [l.id!]: antes ?? l.cantidad }));
                       }}
                       style={{ width: 76, minHeight: 48, textAlign: 'center', padding: '8px 6px', borderRadius: 'var(--radius)', color: 'var(--text)', fontFamily: 'var(--font-mono)', fontSize: 18, fontWeight: 700 }}
                     />

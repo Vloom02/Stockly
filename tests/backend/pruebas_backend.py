@@ -610,9 +610,13 @@ def main():
     clave21 = f'/rest/v1/auth_intentos?comercio_id=eq.{com_dev}&clave=eq.legajo:{leg21}&select=fallos,bloqueado_hasta'
     s, emp21 = http('POST', '/rest/v1/rpc/guardar_empleado_venta', tok_v, {'p': {'comercio_id': com_dev, 'legajo': leg21, 'nombre': 'Prueba ' + leg21, 'pass': '4321'}})
     # Pedir el resultado con otro formato hacía fallar la respuesta después de comprobar la clave: decía si era la buena y no contaba.
-    truco = '?select=pgrst_scalar:pgrst_scalar-%3E%3Eok::int'
-    rs = [http('POST', '/rest/v1/rpc/verificar_empleado_venta' + truco, tok_v, {'p': {'comercio_id': com_dev, 'legajo': leg21, 'pass': c}}) for c in ('0000', '4321')]
-    caso('no se puede probar claves sin que cuente el intento', rs[0] == rs[1] and rs[0][0] >= 400 and 'no permitida' in json.dumps(rs[0][1]), f'{rs}')
+    dentro = 'to_jsonb-%3Epgrst_scalar-%3E%3Eok'
+    trucos = [('?select=pgrst_scalar:pgrst_scalar-%3E%3Eok::int', {}), (f'?select=x:{dentro}::int', {'Accept': 'text/csv'}),
+              (f'?{dentro}=eq.true', {'Accept': 'application/vnd.pgrst.object+json'}), (f'?order={dentro}', {})]
+    rs = [[http('POST', '/rest/v1/rpc/verificar_empleado_venta' + q, tok_v, {'p': {'comercio_id': com_dev, 'legajo': leg21, 'pass': c}}, h)
+           for c in ('0000', '4321')] for q, h in trucos]
+    caso('no se puede probar claves sin que cuente el intento',
+         all(a == b and a[0] >= 400 and 'no permitida' in json.dumps(a[1]) for a, b in rs), f'{rs}')
     for _i in range(5):
         http('POST', '/rest/v1/rpc/verificar_empleado_venta', tok_v, {'p': {'comercio_id': com_dev, 'legajo': leg21, 'pass': 'mal'}})
     _, bl = sql_service('GET', clave21)

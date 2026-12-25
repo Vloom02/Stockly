@@ -199,7 +199,8 @@ export async function flushOutbox(esperan: Set<string> = new Set()): Promise<num
         if (esErrorDeRed(msg)) break; // sin red: el resto tampoco va a salir, se reintenta en la próxima
         const retries = item.retries + 1;
         const bloqueado = esErrorPermanente(msg) || retries >= MAX_INTENTOS;
-        await idbPut('outbox', { ...item, retries, error: msg, bloqueado });
+        // Si mientras tanto entró otra cuenta, la cola se apartó y se limpió: volver a escribirla la dejaba en la ajena.
+        if (await idbGet('outbox', item.id!)) await idbPut('outbox', { ...item, retries, error: msg, bloqueado });
       }
     }
   } finally {
@@ -290,9 +291,14 @@ export async function guardarFilaCaja(kind: 'cierre' | 'caja_mov', fila: FilaCaj
       if (esErrorPermanente(msg)) return { ok: false, error: msg };
     }
   }
-  await openDB();
-  await enqueueOutbox(kind, fila);
-  return { ok: true, enCola: true };
+  try {
+    await openDB();
+    await enqueueOutbox(kind, fila);
+    return { ok: true, enCola: true };
+  } catch (e) {
+    console.warn('[caja]', e);
+    return { ok: false, error: 'No se pudo guardar en este equipo. Fijate que tenga espacio libre y probá de nuevo.' };
+  }
 }
 
 /** Filas de caja que todavía están en la cola (para mostrarlas junto con las del servidor). */
