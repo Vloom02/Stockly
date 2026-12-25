@@ -71,11 +71,13 @@ Deno.serve(async (req) => {
 
     // De a 1.000 (el tope del servidor): con más lotes por vencer entre todos los comercios,
     // los últimos se quedaban sin aviso.
-    const lotes: { comercio_id: string; fecha_vencimiento: string }[] = [];
+    // Solo productos y locales que siguen en uso: con uno dado de baja, el aviso llegaba todos los días y en la app no había nada.
+    const lotes: { comercio_id: string; producto_id: string; fecha_vencimiento: string }[] = [];
     for (let desde = 0; ; desde += 1000) {
       const { data, error } = await supa
         .from('lotes')
-        .select('comercio_id, fecha_vencimiento')
+        .select('comercio_id, producto_id, fecha_vencimiento, productos!inner(activo), sucursales!inner(activa)')
+        .eq('productos.activo', true).eq('sucursales.activa', true)
         .eq('retirado', false).gt('cantidad', 0)
         .not('fecha_vencimiento', 'is', null)
         .lte('fecha_vencimiento', limiteISO)
@@ -85,11 +87,12 @@ Deno.serve(async (req) => {
       if (!data || data.length < 1000) break;
     }
 
-    const porComercio = new Map<string, { total: number; vencidos: number }>();
+    // Por producto, como los cuenta la app (dos compras del mismo yogur son un producto).
+    const porComercio = new Map<string, { total: Set<string>; vencidos: Set<string> }>();
     for (const l of lotes) {
-      const e = porComercio.get(l.comercio_id) ?? { total: 0, vencidos: 0 };
-      e.total++;
-      if (l.fecha_vencimiento < hoyAR) e.vencidos++;
+      const e = porComercio.get(l.comercio_id) ?? { total: new Set<string>(), vencidos: new Set<string>() };
+      e.total.add(l.producto_id);
+      if (l.fecha_vencimiento < hoyAR) e.vencidos.add(l.producto_id);
       porComercio.set(l.comercio_id, e);
     }
     if (porComercio.size === 0) return json({ enviados: 0, msg: 'nada por vencer' });
@@ -123,10 +126,10 @@ Deno.serve(async (req) => {
       if (!tokens?.length) continue;
 
       const partes: string[] = [];
-      const porVencer = info.total - info.vencidos;
-      if (porVencer > 0) partes.push(`${porVencer} por vencer`);
-      if (info.vencidos > 0) partes.push(`${info.vencidos} ya vencido${info.vencidos > 1 ? 's' : ''}`);
-      const body = `Tenés ${partes.join(' y ')}. Priorizá venderlos antes de perderlos.`;
+      const vencidos = info.vencidos.size, porVencer = info.total.size - vencidos;
+      if (vencidos > 0) partes.push(`${vencidos} producto${vencidos > 1 ? 's vencidos' : ' vencido'} para sacar de la góndola`);
+      if (porVencer > 0) partes.push(`${porVencer} por vencer para vender primero`);
+      const body = `Tenés ${partes.join(' y ')}.`;
 
       for (const t of tokens) {
         // Con tope y sin cortar a los demás: un FCM colgado o caído hacía terminar la función con error y los
